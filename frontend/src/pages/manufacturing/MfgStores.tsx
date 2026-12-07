@@ -293,7 +293,7 @@ function Dispose({ stores }: any) {
   };
   return (
     <>
-      <p className="text-xs text-slate-500 mb-2">Rejected and scrap stock leaves the plant only through this screen (manager / admin). To send rejected printed tins for reprinting, create a printing challan from the Rejected store.</p>
+      <p className="text-xs text-slate-500 mb-2">QC-rejected purchased material: make a Purchase Return (debit note) against the GRN instead. It takes the stock from the Rejected store and reduces the supplier bill. Other rejected and scrap stock leaves the plant through this screen (manager / admin). To send rejected printed tins for reprinting, create a printing challan from the Rejected store.</p>
       <div className="w-72 mb-3"><StoreSelect stores={kinds} value={store} onChange={setStore} /></div>
       <Table rows={store ? rows : []} empty="Choose the Rejected or Scrap store." cols={[
         ['Item', (r) => r.item], ['Brand', (r) => r.brand || 'General'], ['Batch / job', (r) => r.batch_no || '—'], ['Qty', (r) => `${fmt(r.qty)} ${r.unit}`, 'text-right'],
