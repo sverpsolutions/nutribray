@@ -322,6 +322,7 @@ const App = () => {
             <Route path="manufacturing/stock-report" element={<MfgStockReport />} />
             <Route path="manufacturing/printing" element={<MfgPrinting />} />
             <Route path="manufacturing/production" element={<MfgProduction />} />
+            <Route path="manufacturing/qc" element={<MfgProduction qc />} />
             <Route path="manufacturing/customer-orders" element={<MfgCustomerOrders />} />
             <Route path="manufacturing/plant" element={<MfgPlantDashboard />} />
             <Route path="manufacturing/material-planning" element={<MfgPlanning />} />

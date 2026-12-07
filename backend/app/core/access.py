@@ -46,7 +46,14 @@ MODULES: list[tuple[str, str, str, list[str]]] = [
     ("accounts", "Accounts Payable", "module", ["view", "create", "edit", "approve"]),
     ("schemes", "Schemes & Bulk Discount", "module", ["view", "create", "edit", "delete"]),
     ("shop", "Online Shop", "module", ["view", "create", "edit", "delete"]),
-    ("manufacturing", "Manufacturing / Production", "module", ["view", "create", "edit", "delete", "approve", "cancel", "print", "export", "release", "override"]),
+    # plant departments, in the order work flows through the plant
+    ("mfg_orders", "1. Orders — customer orders, status & dispatch", "module", ["view", "create", "edit", "approve", "cancel", "print", "export"]),
+    ("mfg_ppc", "2. PPC — production planning & material shortages", "module", ["view", "create", "edit", "approve", "export"]),
+    ("mfg_store", "4. Store — department stock, issue, transfers, stock take", "module", ["view", "create", "edit", "delete", "approve", "cancel", "print", "export"]),
+    ("mfg_qc", "5. QA/QC — finished-goods QC & batch approval", "module", ["view", "approve", "print"]),
+    ("mfg_production", "6. Production — BOM, production orders, yield", "module", ["view", "create", "edit", "delete", "approve", "cancel", "print", "export", "release", "override"]),
+    ("mfg_packing", "7. Packing — printing job work, artwork & specs", "module", ["view", "create", "edit", "delete", "approve", "cancel", "print"]),
+    ("mfg_mis", "9. Management — plant dashboards, MIS & plant settings", "module", ["view", "edit", "export"]),
     ("import_export", "Data Import / Export", "module", ["view", "import", "export"]),
     ("approvals", "Approvals", "module", ["view", "approve", "edit"]),
     ("payment_modes", "Payment Mode Master", "module", ["view", "create", "edit", "delete"]),
@@ -85,8 +92,32 @@ ROLE_TEMPLATES: dict[str, list[str]] = {
         + _F(*_REPORTS),
     "purchase_manager": _V("dashboard", "items", "masters", "outlets", "batches") + _F("suppliers", "purchase_order", "grn",
         "purchase_return", "accounts") + _F("rep_purchase", "rep_stock"),
+    # plant departments: each sees and works only its own screens
+    "dept_orders": _F("mfg_orders", "customers"),
+    "dept_ppc": _F("mfg_ppc"),
+    "dept_purchase": _F("suppliers", "purchase_order", "purchase_return", "rep_purchase") + _V("items", "masters", "grn", "imports")
+        + ["imports.po"],
+    "dept_store": _F("mfg_store", "grn") + _V("items", "purchase_order", "batches") + ["batches.create", "batches.edit"],
+    "dept_qc": _F("mfg_qc") + _V("batches"),
+    "dept_production": _F("mfg_production"),
+    "dept_packing": _F("mfg_packing"),
+    "dept_fg_store": [f"mfg_store.{a}" for a in ("view", "create", "edit", "print", "export")] + _V("batches", "expiry"),
+    "dept_management": [f"{k}.view" for k, *_ in MODULES if k not in ("users", "settings", "audit")] + _F("mfg_mis", "approvals")
+        + [s for s in ALL_SLUGS if s.startswith("rep_")],
     "accounts_manager": _V("dashboard", "suppliers", "customers", "billing", "grn", "purchase_return") + _F("accounts", "cash", "day_shift")
         + _F("rep_finance", "rep_gst", "rep_sales", "rep_purchase"),
+}
+
+# manufacturing: API paths and the screens' own paths -> department (anything else under /manufacturing is Management)
+MFG_PATHS: dict[str, str] = {
+    "/manufacturing": "mfg_mis",
+    **{f"/manufacturing/{p}": "mfg_orders" for p in ("sales-orders", "customer-orders", "fg-by-customer")},
+    **{f"/manufacturing/{p}": "mfg_ppc" for p in ("planning", "material-planning")},
+    **{f"/manufacturing/{p}": "mfg_store" for p in ("stores", "stock", "stock-take", "stock-report", "stock-summary", "ledger",
+                                                    "transfers", "store-access", "export")},
+    **{f"/manufacturing/{p}": "mfg_qc" for p in ("qc", "traceability")},
+    **{f"/manufacturing/{p}": "mfg_production" for p in ("prod", "production", "boms", "import/boms", "orders", "damages", "tolerances")},
+    **{f"/manufacturing/{p}": "mfg_packing" for p in ("printing", "master", "masters", "brands", "items", "convert", "import/customer-items")},
 }
 
 # path prefix -> module; longest prefix wins. Unlisted paths are not checked here (login, public shop, vendor
@@ -101,7 +132,10 @@ PATHS: dict[str, str] = {
     "/billing": "billing", "/billing/returns": "sales_return", "/estimates": "estimates", "/shifts": "day_shift",
     "/cash": "cash", "/accounts": "accounts", "/schemes": "schemes", "/import-export": "import_export",
     "/users": "users", "/roles": "users", "/permissions": "users", "/access": "users", "/company": "settings",
-    "/audit-logs": "audit", "/stock-reports": "rep_stock", "/manufacturing": "manufacturing",
+    "/audit-logs": "audit", "/stock-reports": "rep_stock", **MFG_PATHS,
+    "/settings/users": "users", "/settings/company": "settings",
+    # screen paths whose module differs from their URL prefix
+    "/masters/suppliers": "suppliers", "/masters/customers": "customers", "/inventory/batches": "batches", "/inventory/expiry-dashboard": "expiry",
     "/purchases/po-email": "purchase_order", "/imports": "imports", "/item-requests": "items", "/approvals": "approvals", "/payment-modes": "payment_modes", "/expiry": "expiry", "/loyalty": "loyalty",
     "/discount-policy": "discounts", "/ho-dashboard": "dashboard",
     "/reports": "rep_analytics",
@@ -151,6 +185,10 @@ def classify(path: str, method: str) -> Optional[tuple[str, str]]:
     if not module or "/guest/" in p:          # guest PO links for vendors are public by design
         return None
     segs = set(p.lower().split("/"))
+    if module == "mfg_production" and "qc" in segs:          # QC decision on production output belongs to QA/QC
+        return ("mfg_qc", "approve" if method not in ("GET", "HEAD") else "view")
+    if module == "mfg_production" and method == "POST" and p.endswith("/issue"):   # the store issues material
+        return ("mfg_store", "create")
     for (m, pre), act in ACTION_PATHS.items():
         if method == m and (p == pre or p.startswith(pre + "/")):
             return (module, act)
@@ -253,7 +291,10 @@ async def enforce_access(request: Request):
         if module == "*":
             return
         slug = f"{module}.{action}"
-        if slug not in await effective_permissions(db, u.id, u.role, u.role_id):
+        perms = await effective_permissions(db, u.id, u.role, u.role_id)
+        if module.startswith("mfg_") and action == "view" and any(x.startswith("mfg_") and x.endswith(".view") for x in perms):
+            return                                    # plant screens read each other's lookups; menus and writes stay per department
+        if slug not in perms:
             label = next((l for k, l, *_ in MODULES if k == module), module)
             await _deny(db, u.id, u.username, request, f"you do not have '{action}' permission on {label}.")
 
@@ -407,5 +448,10 @@ if __name__ == "__main__":  # self-check: python -m app.core.access
     assert classify("/api/v1/stock-take/finalize/2", "POST") == ("stock_adjustment", "approve")
     assert classify("/api/v1/auth/login", "POST") is None and classify("/api/v1/sync/x", "POST") is None
     assert classify("/api/v1/schemes/evaluate", "POST") == ("billing", "view")
+    assert classify("/api/v1/manufacturing/prod/outputs/4/qc/approve", "POST") == ("mfg_qc", "approve")
+    assert classify("/api/v1/manufacturing/prod/orders/4/issue", "POST") == ("mfg_store", "create")
+    assert classify("/api/v1/manufacturing/sales-orders/2/approve", "POST") == ("mfg_orders", "approve")
+    assert classify("/api/v1/manufacturing/plant-dashboard", "GET") == ("mfg_mis", "view")
+    assert classify("/api/v1/manufacturing/prod/orders/4/production-release", "POST") == ("mfg_production", "release")
     assert all(s in ALL_SLUGS for t in ROLE_TEMPLATES.values() for s in t), [s for t in ROLE_TEMPLATES.values() for s in t if s not in ALL_SLUGS]
     print("access OK")

@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useBrandingStore } from '../../store/brandingStore';
 import { useAuthStore } from '../../store/authStore';
 import { useAuth } from '../../hooks/useAuth';
 import { isAllowed } from '../../config/mfgOnly';
 import { useMyAccess } from '../../hooks/useMyAccess';
+import { useTabStore } from '../../store/tabStore';
 
 /* ─── Menu Structure ─────────────────────────────────────── */
 const ALL_SECTIONS = [
@@ -31,6 +32,91 @@ const ALL_SECTIONS = [
     to: '/stores/health',
     icon: 'fas fa-heartbeat',
     color: '#14A3A8',
+  },
+  // plant departments, in the order work flows through the plant; each user sees only their department's screens
+  {
+    label: '1. Orders',
+    icon: 'fas fa-file-signature',
+    children: [
+      { label: 'Customer Orders & Dispatch', to: '/manufacturing/customer-orders', icon: 'fas fa-file-signature' },
+    ],
+  },
+  {
+    label: '2. PPC',
+    icon: 'fas fa-calendar-alt',
+    children: [
+      { label: 'Material Planning & Shortages', to: '/manufacturing/material-planning', icon: 'fas fa-clipboard-check' },
+      { label: 'Production Planning', to: '/manufacturing/planning', icon: 'fas fa-calendar-alt' },
+    ],
+  },
+  {
+    label: '3. Purchase',
+    icon: 'fas fa-shopping-cart',
+    children: [
+      { label: 'PO List', to: '/purchases/po', icon: 'fas fa-file-invoice' },
+      { label: 'Create New PO', to: '/purchases/po/create', icon: 'fas fa-plus-circle' },
+      { label: 'Suppliers', to: '/masters/suppliers', icon: 'fas fa-truck' },
+      { label: 'Purchase Return', to: '/purchase-returns/create', icon: 'fas fa-undo' },
+      { label: 'Debit Notes', to: '/purchase-returns', icon: 'fas fa-file-invoice' },
+      { label: 'Excel Import (PO / GRN / Items)', to: '/imports', icon: 'fas fa-file-excel' },
+    ],
+  },
+  {
+    label: '4. Store',
+    icon: 'fas fa-warehouse',
+    children: [
+      { label: 'GRN — Inward', to: '/purchases/grn', icon: 'fas fa-truck-loading' },
+      { label: 'New GRN Entry', to: '/purchases/grn/new', icon: 'fas fa-cart-plus' },
+      { label: 'Department Stores', to: '/manufacturing/stores', icon: 'fas fa-warehouse' },
+      { label: 'Stock Report', to: '/manufacturing/stock-report', icon: 'fas fa-chart-pie' },
+      { label: 'Stock Take', to: '/manufacturing/stock-take', icon: 'fas fa-clipboard-list' },
+    ],
+  },
+  {
+    label: '5. QA/QC',
+    icon: 'fas fa-microscope',
+    children: [
+      { label: 'QC — Batch Approval', to: '/manufacturing/qc', icon: 'fas fa-check-circle' },
+      { label: 'Batch Traceability', to: '/manufacturing/traceability', icon: 'fas fa-sitemap' },
+    ],
+  },
+  {
+    label: '6. Production',
+    icon: 'fas fa-industry',
+    children: [
+      { label: 'Production', to: '/manufacturing/production', icon: 'fas fa-industry' },
+      { label: 'Bill of Materials', to: '/manufacturing/boms', icon: 'fas fa-layer-group' },
+      { label: 'BOM Approvals', to: '/manufacturing/boms?status=DRAFT', icon: 'fas fa-check-double' },
+      { label: 'Manufacturing Orders', to: '/manufacturing/orders', icon: 'fas fa-clipboard-list' },
+    ],
+  },
+  {
+    label: '7. Packing',
+    icon: 'fas fa-box',
+    children: [
+      { label: 'Printing Job Work', to: '/manufacturing/printing', icon: 'fas fa-print' },
+      { label: 'Brands, Artwork & Specs', to: '/manufacturing/masters', icon: 'fas fa-palette' },
+    ],
+  },
+  {
+    label: '8. FG Store',
+    icon: 'fas fa-boxes-stacked',
+    children: [
+      { label: 'Finished Goods Stock', to: '/manufacturing/stores?kind=FINISHED', icon: 'fas fa-boxes-stacked' },
+      { label: 'Batch Register', to: '/inventory/batches', icon: 'fas fa-cubes' },
+      { label: 'Expiry', to: '/inventory/expiry-dashboard', icon: 'fas fa-calendar-times' },
+    ],
+  },
+  {
+    label: '9. Management',
+    icon: 'fas fa-chart-line',
+    children: [
+      { label: 'Plant Dashboard', to: '/manufacturing/plant', icon: 'fas fa-gauge-high' },
+      { label: 'Mfg Dashboard', to: '/manufacturing/dashboard', icon: 'fas fa-tachometer-alt' },
+      { label: 'Production Reports', to: '/manufacturing/reports', icon: 'fas fa-chart-line' },
+      { label: 'Mfg Reports', to: '/reports', icon: 'fas fa-chart-bar' },
+      { label: 'Plant Settings', to: '/manufacturing/settings', icon: 'fas fa-cogs' },
+    ],
   },
   {
     label: 'Products',
@@ -94,39 +180,6 @@ const ALL_SECTIONS = [
     ],
   },
   {
-    label: 'Purchases',
-    icon: 'fas fa-shopping-cart',
-    color: '#ef4444', // Red
-    children: [
-      { label: 'Excel Import (PO / GRN / Bill / Items / Prices)', to: '/imports', icon: 'fas fa-file-excel' },
-      { label: 'PO List', to: '/purchases/po', icon: 'fas fa-file-invoice' },
-      { label: 'Create New PO', to: '/purchases/po/create', icon: 'fas fa-plus-circle' },
-      { label: 'GRN — Inward', to: '/purchases/grn', icon: 'fas fa-truck-loading' },
-      { label: 'New Purchase Entry', to: '/purchases/grn/new', icon: 'fas fa-cart-plus' },
-      { label: 'Purchase Return', to: '/purchase-returns/create', icon: 'fas fa-undo' },
-      { label: 'Debit Notes', to: '/purchase-returns', icon: 'fas fa-file-invoice' },
-    ],
-  },
-  {
-    label: 'Inventory',
-    icon: 'fas fa-warehouse',
-    color: '#a855f7', // Purple
-    children: [
-      { label: 'Expiry & Batches', to: '/inventory/expiry-dashboard', icon: 'fas fa-calendar-times' },
-      { label: 'Expiry Control (Remove / Correct)', to: '/inventory/expiry-control', icon: 'fas fa-hourglass-half' },
-      { label: 'Batch Master Register', to: '/inventory/batches', icon: 'fas fa-cubes' },
-      { label: 'Stock Status', to: '/inventory/status', icon: 'fas fa-list' },
-      { label: 'Rack / Location', to: '/masters/warehouse-racking', icon: 'fas fa-th-large' },
-      { label: 'Stock Take / Audit', to: '/inventory/stock-take', icon: 'fas fa-boxes' },
-      { label: 'Barcode Printing', to: '/inventory/barcode', icon: 'fas fa-barcode' },
-      { label: 'Stock Transfer OUT', to: '/inventory/transfer/out', icon: 'fas fa-sign-out-alt' },
-      { label: 'New Transfer Out', to: '/inventory/transfer/multi', icon: 'fas fa-plus-circle' },
-      { label: 'Stock Transfer IN', to: '/inventory/transfer/in', icon: 'fas fa-sign-in-alt' },
-      { label: 'Global Store Sync', to: '/inventory/sync', icon: 'fas fa-cloud-download-alt' },
-      { label: 'Synchronization Monitor', to: '/inventory/monitor', icon: 'fas fa-satellite' },
-    ],
-  },
-  {
     label: 'Logistics',
     icon: 'fas fa-truck',
     color: '#0ea5e9', // Sky
@@ -153,32 +206,6 @@ const ALL_SECTIONS = [
     children: [
       { label: 'Schemes', to: '/schemes', icon: 'fas fa-percent' },
       { label: 'Bulk Discount', to: '/bulk-pricing', icon: 'fas fa-tags' },
-    ],
-  },
-  {
-    label: 'Manufacturing',
-    icon: 'fas fa-industry',
-    color: '#4f46e5', // Indigo
-    children: [
-      { label: 'Plant Dashboard', to: '/manufacturing/plant', icon: 'fas fa-gauge-high' },
-      { label: 'Customer Orders & Dispatch', to: '/manufacturing/customer-orders', icon: 'fas fa-file-signature' },
-      { label: 'Material Planning & Shortages', to: '/manufacturing/material-planning', icon: 'fas fa-clipboard-check' },
-      { label: 'Printing Job Work', to: '/manufacturing/printing', icon: 'fas fa-print' },
-      { label: 'Production', to: '/manufacturing/production', icon: 'fas fa-industry' },
-      { label: 'Department Stores', to: '/manufacturing/stores', icon: 'fas fa-warehouse' },
-      { label: 'Stock Report', to: '/manufacturing/stock-report', icon: 'fas fa-chart-pie' },
-      { label: 'Stock Take', to: '/manufacturing/stock-take', icon: 'fas fa-clipboard-list' },
-      { label: 'Brands, Artwork & Specs', to: '/manufacturing/masters', icon: 'fas fa-palette' },
-      { label: 'Mfg Reports', to: '/reports', icon: 'fas fa-chart-bar' },
-      { label: 'Mfg Dashboard', to: '/manufacturing/dashboard', icon: 'fas fa-tachometer-alt' },
-      { label: 'Plant Settings', to: '/manufacturing/settings', icon: 'fas fa-cogs' },
-      { label: 'Bill of Materials', to: '/manufacturing/boms', icon: 'fas fa-layer-group' },
-      { label: 'BOM Approvals', to: '/manufacturing/boms?status=DRAFT', icon: 'fas fa-check-double' },
-      { label: 'Production Planning', to: '/manufacturing/planning', icon: 'fas fa-calendar-alt' },
-      { label: 'Material Requirements', to: '/manufacturing/planning', icon: 'fas fa-boxes-stacked' },
-      { label: 'Manufacturing Orders', to: '/manufacturing/orders', icon: 'fas fa-clipboard-list' },
-      { label: 'Batch Traceability', to: '/manufacturing/traceability', icon: 'fas fa-sitemap' },
-      { label: 'Production Reports', to: '/manufacturing/reports', icon: 'fas fa-chart-line' },
     ],
   },
   {
@@ -255,11 +282,20 @@ interface SidebarProps {
 
 export default function Sidebar({ collapsed, onToggle, isPinned, onPinToggle }: SidebarProps) {
   const location = useLocation();
-  const { canPath } = useMyAccess();   // hide menu entries the user has no 'view' permission for
+  const { canPath, ready } = useMyAccess();   // hide menu entries the user has no 'view' permission for
+  const navigate = useNavigate();
   const NAV_SECTIONS = ALLOWED_SECTIONS
     .map(sec => sec.children ? { ...sec, children: sec.children.filter(c => canPath(c.to)) } : sec)
     .filter(sec => sec.children ? sec.children.length > 0 : !sec.to || canPath(sec.to));
   const { brand_name, logo_path, fetchSettings } = useBrandingStore();
+  useEffect(() => {   // a screen outside the user's department (typed URL, old bookmark, default home) goes to their own first screen
+    if (!ready) return;
+    const { tabs, removeTab } = useTabStore.getState();   // tabs left open by an earlier login
+    tabs.filter(tb => !canPath(tb.path)).forEach(tb => removeTab(tb.id));
+    if (canPath(location.pathname)) return;
+    const first = NAV_SECTIONS.flatMap(sec => sec.children ? sec.children.map(c => c.to) : sec.to ? [sec.to] : [])[0];
+    if (first && first.split('?')[0] !== location.pathname) navigate(first, { replace: true });
+  }, [ready, location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
   const user = useAuthStore((s) => s.user);
   const { logout } = useAuth();
 

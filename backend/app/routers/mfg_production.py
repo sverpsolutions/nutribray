@@ -778,8 +778,8 @@ async def release(oid: int, b: release_in, db: AsyncSession = Depends(get_db), u
     if not r["ready"]:
         if not b.override_reason:
             raise HTTPException(400, "Not ready for production: " + "; ".join(r["problems"]))
-        perms = {"manufacturing.override"} if user.role in ADMIN else await access.effective_permissions(db, user.user_id, user.role, user.role_id)
-        if "manufacturing.override" not in perms:
+        perms = {"mfg_production.override"} if user.role in ADMIN else await access.effective_permissions(db, user.user_id, user.role, user.role_id)
+        if "mfg_production.override" not in perms:
             raise HTTPException(403, "You do not have permission to override a production shortage.")
         bom_issues = [p for p in r["problems"] if p.startswith("BOM")]
         if bom_issues:

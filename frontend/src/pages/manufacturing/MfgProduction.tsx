@@ -12,8 +12,15 @@ const L = ({ label, children }: { label: string; children: any }) => (
   <label className="block"><span className="block text-xs font-semibold text-slate-600 mb-1">{label}</span>{children}</label>
 );
 
-export default function MfgProduction() {
+export default function MfgProduction({ qc = false }: { qc?: boolean }) {
   const [tab, setTab] = useState(TABS[0]);
+  if (qc) return (   // QA/QC department: production output waiting for a QC decision
+    <div className="p-4 w-full">
+      <h1 className="text-xl font-bold text-slate-800 mb-1"><i className="fas fa-check-circle text-indigo-600 mr-2" />QC — Batch Approval</h1>
+      <p className="text-xs text-slate-500 mb-4">Open an order, then use QC decision on each output line to approve, reject or send for rework.</p>
+      <Orders qc />
+    </div>
+  );
   return (
     <div className="p-4 w-full">
       <h1 className="text-xl font-bold text-slate-800 mb-1"><i className="fas fa-industry text-indigo-600 mr-2" />Production (Department Stores)</h1>
@@ -26,8 +33,8 @@ export default function MfgProduction() {
   );
 }
 
-function Orders() {
-  const [status, setStatus] = useState('');
+function Orders({ qc = false }: { qc?: boolean }) {
+  const [status, setStatus] = useState(qc ? 'AWAITING_QC' : '');
   const [q, setQ] = useState('');
   const [rows, load] = useList<any>('/manufacturing/prod/orders', { status: status || undefined, search: q });
   const [creating, setCreating] = useState(false);
@@ -39,7 +46,7 @@ function Orders() {
           <option value="">All statuses</option>{['DRAFT', 'APPROVED', 'MATERIAL_SHORTAGE', 'READY', 'IN_PRODUCTION', 'AWAITING_QC', 'PARTIALLY_COMPLETED', 'COMPLETED', 'CANCELLED'].map((s) => <option key={s}>{s}</option>)}
         </select>
         <input className={`${inp} w-72`} placeholder="Order / product / brand / customer order" value={q} onChange={(e) => setQ(e.target.value)} />
-        <div className="flex-1" /><button className={btnPri} onClick={() => setCreating(true)}><i className="fas fa-plus mr-1" />New Production Order</button>
+        <div className="flex-1" />{!qc && <button className={btnPri} onClick={() => setCreating(true)}><i className="fas fa-plus mr-1" />New Production Order</button>}
       </div>
       <Table rows={rows} cols={[
         ['Order', (r) => <button className="font-mono text-indigo-700 hover:underline" onClick={() => setOpen(r.id)}>{r.order_no}</button>],
