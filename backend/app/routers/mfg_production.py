@@ -603,6 +603,35 @@ class inward_in(BaseModel):
     request_key: Optional[str] = Field(None, max_length=60)
 
 
+async def _qc_pending(db, outlet_id, product_id) -> Decimal:
+    """Base qty of this item at this outlet that came in on a GRN and has not been through incoming QC yet."""
+    rows = (await db.execute(text("""SELECT pi.qty + COALESCE(pi.free_qty, 0) AS q, pi.unit FROM unit_wise_purchase_items pi
+        JOIN unit_wise_purchases p ON p.id = pi.purchase_id WHERE pi.product_id = :p AND pi.qc_status = 'PENDING'
+        AND p.status <> 'draft' AND p.outlet_id IS NOT DISTINCT FROM CAST(:o AS INT)"""), {"p": product_id, "o": outlet_id})).all()
+    return sum([await stk.to_base(db, product_id, r.q, r.unit) for r in rows], Decimal("0"))
+
+
+async def _outlet_to_store(db, user, outlet_id, store_id, product_id, q, unit, qty_entered, batch_no, brand_id, ref_no, doc_no, remarks, kind,
+                           skip_qc_check=False):
+    """Move stock out of an outlet / warehouse (where the GRN put it) into a plant store, so it is never counted twice."""
+    if outlet_id:
+        have = stk.d((await db.execute(text("SELECT stock_qty FROM outlet_stock WHERE outlet_id = :o AND product_id = :p FOR UPDATE"),
+                                       {"o": outlet_id, "p": product_id})).scalar())
+        held = Decimal("0") if skip_qc_check else await _qc_pending(db, outlet_id, product_id)
+        if have - held < q:
+            it = await stk.item(db, product_id)
+            why = f" ({held.normalize():f} is still waiting for incoming QC)" if held > 0 else ""
+            raise HTTPException(400, f"Outlet has only {(have - held).normalize():f} {it['unit']} of '{it['name']}' free to move{why}; "
+                                     f"cannot move {q.normalize():f} to the plant.")
+    await _update_product_stock(db, product_id, -q, outlet_id)
+    await _write_stock_ledger(db=db, product_id=product_id, txn_type="mfg_inward", qty=-q, ref_id=0, ref_type="mfg_inward",
+                              outlet_id=outlet_id, notes=f"{doc_no} to plant store {kind} {ref_no or ''}", user_id=user.user_id,
+                              batch_no=batch_no or None)
+    await stk.post(db, txn_type="INWARD", product_id=product_id, qty_base=q, from_store=None, to_store=store_id, user_id=user.user_id,
+                   batch_no=batch_no or "", brand_id=brand_id or 0, unit_entered=unit, qty_entered=qty_entered, ref_type="outlet",
+                   ref_id=outlet_id, ref_no=ref_no, doc_no=doc_no, remarks=remarks)
+
+
 @router.post("/stock/inward")
 async def inward(b: inward_in, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     """Purchased material received by GRN at an outlet / warehouse moves into a plant store (choose QC / Quarantine when it
@@ -613,24 +642,81 @@ async def inward(b: inward_in, db: AsyncSession = Depends(get_db), user=Depends(
     if not await stk.once(db, b.request_key):
         return {"duplicate": True}
     no = await stk.next_doc(db, "INW")
-    for n, ln in enumerate(b.lines):
+    for ln in b.lines:
         q = await stk.to_base(db, ln.product_id, ln.qty, ln.unit)
-        have = stk.d((await db.execute(text("SELECT stock_qty FROM outlet_stock WHERE outlet_id = :o AND product_id = :p FOR UPDATE"),
-                                       {"o": b.outlet_id, "p": ln.product_id})).scalar())
-        if have < q:
-            it = await stk.item(db, ln.product_id)
-            raise HTTPException(400, f"Outlet has only {have.normalize():f} {it['unit']} of '{it['name']}'; cannot move {q.normalize():f} to the plant.")
-        await _update_product_stock(db, ln.product_id, -q, b.outlet_id)
-        await _write_stock_ledger(db=db, product_id=ln.product_id, txn_type="mfg_inward", qty=-q, ref_id=0, ref_type="mfg_inward",
-                                  outlet_id=b.outlet_id, notes=f"{no} to plant store {kind} {b.grn_ref or ''}", user_id=user.user_id,
-                                  batch_no=ln.batch_no or None)
-        await stk.post(db, txn_type="INWARD", product_id=ln.product_id, qty_base=q, from_store=None, to_store=b.to_store_id, user_id=user.user_id,
-                       batch_no=ln.batch_no, brand_id=ln.brand_id, unit_entered=ln.unit, qty_entered=ln.qty, ref_type="outlet",
-                       ref_id=b.outlet_id, ref_no=b.grn_ref or no, doc_no=no, remarks=b.remarks,
-                       request_key=None)
+        await _outlet_to_store(db, user, b.outlet_id, b.to_store_id, ln.product_id, q, ln.unit, ln.qty, ln.batch_no, ln.brand_id,
+                               b.grn_ref or no, no, b.remarks, kind, skip_qc_check=(kind == "QC"))
     await _audit(db, user, "plant_inward", b.outlet_id, no, f"{no}: {len(b.lines)} item(s) moved from outlet #{b.outlet_id} into plant store")
     await db.commit()
     return {"doc_no": no}
+
+
+# ── incoming QC: every GRN line is held until QC accepts or rejects it ───────
+@router.get("/qc/incoming")
+async def incoming_qc_list(status: str = "PENDING", db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
+    done = status != "PENDING"
+    rows = await _rows(db, f"""SELECT pi.id, p.id AS purchase_id, p.purchase_no, p.invoice_no, p.invoice_date, p.outlet_id, s.name AS supplier,
+        pi.product_id, pr.name AS item, pr.item_type, pi.unit, pi.qty + COALESCE(pi.free_qty, 0) AS received, pi.batch_no, pi.expiry_date,
+        pi.qc_status, pi.accepted_qty, pi.rejected_qty, pi.inspection_reference, pi.supplier_lot_no, pi.coa_attachment
+        FROM unit_wise_purchase_items pi JOIN unit_wise_purchases p ON p.id = pi.purchase_id JOIN products pr ON pr.id = pi.product_id
+        LEFT JOIN suppliers s ON s.id = p.supplier_id
+        WHERE p.status <> 'draft' AND {"pi.qc_status <> 'PENDING'" if done else "pi.qc_status = 'PENDING'"}
+        ORDER BY p.id {"DESC" if done else "ASC"}, pi.id LIMIT 500""")
+    stores = await _rows(db, "SELECT id, name, kind FROM mfg_stores WHERE is_active AND kind IN ('RAW','PACKAGING','PLAIN_TIN','PRINTED') ORDER BY id")
+    return {"rows": rows, "stores": stores}
+
+
+class incoming_qc_in(BaseModel):
+    accepted_qty: Decimal = Field(ge=0)
+    rejected_qty: Decimal = Field(ge=0)
+    to_store_id: Optional[int] = None
+    inspection_no: Optional[str] = Field(None, max_length=50)
+    supplier_lot_no: Optional[str] = Field(None, max_length=100)
+    coa_ref: Optional[str] = Field(None, max_length=255)
+    remarks: str = Field(min_length=3, max_length=500)
+
+
+@router.post("/qc/incoming/{item_id}")
+async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
+    """QC result for one GRN line: accepted qty goes into the plant store, rejected qty into the Rejected store
+    (from there it is returned to the supplier). Both leave the GRN location, so stock is never counted twice."""
+    r = (await db.execute(text("""SELECT pi.*, p.purchase_no, p.outlet_id, p.status AS grn_status FROM unit_wise_purchase_items pi
+        JOIN unit_wise_purchases p ON p.id = pi.purchase_id WHERE pi.id = :i FOR UPDATE OF pi"""), {"i": item_id})).mappings().first()
+    if not r or r["grn_status"] == "draft":
+        raise HTTPException(404, "GRN line not found.")
+    if r["qc_status"] != "PENDING":
+        raise HTTPException(400, f"QC for this line is already done ({r['qc_status']}).")
+    received = stk.d(r["qty"]) + stk.d(r["free_qty"])
+    if b.accepted_qty + b.rejected_qty != received:
+        raise HTTPException(400, f"Accepted + rejected must equal the received quantity {received.normalize():f} {r['unit']}.")
+    if b.accepted_qty > 0 and not b.to_store_id:
+        raise HTTPException(400, "Choose the store the accepted material goes into.")
+    no = await stk.next_doc(db, "IQC")
+    ref = f"{r['purchase_no']} QC {b.inspection_no or no}"
+    if b.accepted_qty > 0:
+        kind = (await db.execute(text("SELECT kind FROM mfg_stores WHERE id = :s AND is_active"), {"s": b.to_store_id})).scalar()
+        if kind not in ("RAW", "PACKAGING", "PLAIN_TIN", "PRINTED"):
+            raise HTTPException(400, "Accepted material goes into the Raw Material, Packaging, Plain Tin or Printed Tin store.")
+        q = await stk.to_base(db, r["product_id"], b.accepted_qty, r["unit"])
+        await _outlet_to_store(db, user, r["outlet_id"], b.to_store_id, r["product_id"], q, r["unit"], b.accepted_qty, r["batch_no"], 0,
+                               ref, no, f"QC accepted: {b.remarks}", kind, skip_qc_check=True)
+    if b.rejected_qty > 0:
+        rej = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'REJECTED' AND is_active ORDER BY id LIMIT 1"))).scalar()
+        if not rej:
+            raise HTTPException(400, "No Rejected Material store is set up.")
+        q = await stk.to_base(db, r["product_id"], b.rejected_qty, r["unit"])
+        await _outlet_to_store(db, user, r["outlet_id"], rej, r["product_id"], q, r["unit"], b.rejected_qty, r["batch_no"], 0,
+                               ref, no, f"QC rejected: {b.remarks}", "REJECTED", skip_qc_check=True)
+    status = "ACCEPTED" if b.rejected_qty == 0 else "REJECTED" if b.accepted_qty == 0 else "PARTIAL"
+    await db.execute(text("""UPDATE unit_wise_purchase_items SET qc_status = :st, accepted_qty = :a, rejected_qty = :rj, quarantined_qty = 0,
+        inspection_reference = :ins, supplier_lot_no = COALESCE(:lot, supplier_lot_no), coa_attachment = :coa WHERE id = :i"""),
+        {"st": status, "a": b.accepted_qty, "rj": b.rejected_qty, "ins": b.inspection_no or no, "lot": b.supplier_lot_no, "coa": b.coa_ref, "i": item_id})
+    await db.execute(text("""UPDATE unit_wise_purchases SET qc_status = CASE WHEN EXISTS (SELECT 1 FROM unit_wise_purchase_items
+        WHERE purchase_id = :p AND qc_status = 'PENDING') THEN 'PENDING' ELSE 'DONE' END WHERE id = :p"""), {"p": r["purchase_id"]})
+    await _audit(db, user, "incoming_qc", item_id, no, f"{no}: {r['purchase_no']} item #{r['product_id']} {status} "
+                 f"(accepted {b.accepted_qty.normalize():f}, rejected {b.rejected_qty.normalize():f} {r['unit']}) — {b.remarks}")
+    await db.commit()
+    return {"doc_no": no, "qc_status": status}
 
 
 class dispose_in(BaseModel):

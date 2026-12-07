@@ -185,7 +185,7 @@ def classify(path: str, method: str) -> Optional[tuple[str, str]]:
     if not module or "/guest/" in p:          # guest PO links for vendors are public by design
         return None
     segs = set(p.lower().split("/"))
-    if module == "mfg_production" and "qc" in segs:          # QC decision on production output belongs to QA/QC
+    if module in ("mfg_production", "mfg_qc") and "qc" in segs:          # QC decision on production output belongs to QA/QC
         return ("mfg_qc", "approve" if method not in ("GET", "HEAD") else "view")
     if module == "mfg_production" and method == "POST" and p.endswith("/issue"):   # the store issues material
         return ("mfg_store", "create")
@@ -453,5 +453,7 @@ if __name__ == "__main__":  # self-check: python -m app.core.access
     assert classify("/api/v1/manufacturing/sales-orders/2/approve", "POST") == ("mfg_orders", "approve")
     assert classify("/api/v1/manufacturing/plant-dashboard", "GET") == ("mfg_mis", "view")
     assert classify("/api/v1/manufacturing/prod/orders/4/production-release", "POST") == ("mfg_production", "release")
+    assert classify("/api/v1/manufacturing/qc/incoming/7", "POST") == ("mfg_qc", "approve")
+    assert classify("/api/v1/manufacturing/qc/incoming", "GET") == ("mfg_qc", "view")
     assert all(s in ALL_SLUGS for t in ROLE_TEMPLATES.values() for s in t), [s for t in ROLE_TEMPLATES.values() for s in t if s not in ALL_SLUGS]
     print("access OK")

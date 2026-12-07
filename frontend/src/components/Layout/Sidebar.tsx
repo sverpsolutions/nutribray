@@ -76,6 +76,7 @@ const ALL_SECTIONS = [
     label: '5. QA/QC',
     icon: 'fas fa-microscope',
     children: [
+      { label: 'Incoming QC (after GRN)', to: '/manufacturing/qc/incoming', icon: 'fas fa-vial' },
       { label: 'QC — Batch Approval', to: '/manufacturing/qc', icon: 'fas fa-check-circle' },
       { label: 'Batch Traceability', to: '/manufacturing/traceability', icon: 'fas fa-sitemap' },
     ],

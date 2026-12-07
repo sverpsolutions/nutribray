@@ -123,6 +123,7 @@ import MfgStores from '../pages/manufacturing/MfgStores';
 import MfgPrinting from '../pages/manufacturing/MfgPrinting';
 import MfgProduction from '../pages/manufacturing/MfgProduction';
 const MfgQc = () => <MfgProduction qc />;
+import MfgIncomingQc from '../pages/manufacturing/MfgIncomingQc';
 import MfgCustomerOrders from '../pages/manufacturing/MfgCustomerOrders';
 import MfgPlantDashboard from '../pages/manufacturing/MfgPlantDashboard';
 import MfgPlanning from '../pages/manufacturing/MfgPlanning';
@@ -288,6 +289,7 @@ export const APP_ROUTES: RouteConfig[] = [
   { id: '1411', path: '/manufacturing/printing', component: MfgPrinting, title: 'Printing Job Work' },
   { id: '1412', path: '/manufacturing/production', component: MfgProduction, title: 'Production' },
   { id: '1412q', path: '/manufacturing/qc', component: MfgQc, title: 'QC — Batch Approval' },
+  { id: '1412i', path: '/manufacturing/qc/incoming', component: MfgIncomingQc, title: 'Incoming QC' },
   { id: '1413', path: '/manufacturing/customer-orders', component: MfgCustomerOrders, title: 'Customer Orders & Dispatch' },
   { id: '1414', path: '/manufacturing/plant', component: MfgPlantDashboard, title: 'Plant Dashboard' },
   { id: '1417', path: '/manufacturing/stock-report', component: MfgStockReport, title: 'Stock Report' },

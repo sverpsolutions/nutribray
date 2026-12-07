@@ -24,7 +24,7 @@ export function Tabs({ tabs, value, onChange }: { tabs: string[]; value: string;
 
 const STATUS: Record<string, string> = {   // one meaning per colour, see index.css: green ready/done · amber waiting/short · red blocked/rejected · blue running · grey none
   DRAFT: 'st-warn', APPROVED: 'st-ok', SUPERSEDED: 'st-none', INACTIVE: 'st-bad', PENDING: 'st-warn', REJECTED: 'st-bad', CANCELLED: 'st-none',
-  COMPLETED: 'st-ok', IN_PRODUCTION: 'st-info', OPEN: 'st-info', READY: 'st-ok', SHORT: 'st-warn', BLOCKED: 'st-bad',
+  ACCEPTED: 'st-ok', PARTIAL: 'st-warn', COMPLETED: 'st-ok', IN_PRODUCTION: 'st-info', OPEN: 'st-info', READY: 'st-ok', SHORT: 'st-warn', BLOCKED: 'st-bad',
 };
 export const Badge = ({ s }: { s: string }) => <span className={`st ${STATUS[s] || 'st-none'}`}>{s.replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase())}</span>;
 

@@ -123,6 +123,7 @@ import MfgMasters from './pages/manufacturing/MfgMasters';
 import MfgStores from './pages/manufacturing/MfgStores';
 import MfgPrinting from './pages/manufacturing/MfgPrinting';
 import MfgProduction from './pages/manufacturing/MfgProduction';
+import MfgIncomingQc from './pages/manufacturing/MfgIncomingQc';
 import MfgCustomerOrders from './pages/manufacturing/MfgCustomerOrders';
 import MfgPlantDashboard from './pages/manufacturing/MfgPlantDashboard';
 import MfgPlanning from './pages/manufacturing/MfgPlanning';
@@ -323,6 +324,7 @@ const App = () => {
             <Route path="manufacturing/printing" element={<MfgPrinting />} />
             <Route path="manufacturing/production" element={<MfgProduction />} />
             <Route path="manufacturing/qc" element={<MfgProduction qc />} />
+            <Route path="manufacturing/qc/incoming" element={<MfgIncomingQc />} />
             <Route path="manufacturing/customer-orders" element={<MfgCustomerOrders />} />
             <Route path="manufacturing/plant" element={<MfgPlantDashboard />} />
             <Route path="manufacturing/material-planning" element={<MfgPlanning />} />
