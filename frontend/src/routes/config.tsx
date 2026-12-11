@@ -126,6 +126,17 @@ const MfgQc = () => <MfgProduction qc />;
 import MfgIncomingQc from '../pages/manufacturing/MfgIncomingQc';
 import Samples from '../pages/samples/Samples';
 const SampleNew = () => <Samples create />;
+import Feedback from '../pages/samples/Feedback';
+import SampleQc from '../pages/samples/SampleQc';
+import Requisitions, { PoTracking } from '../pages/samples/Requisitions';
+import { SampleDashboard, Reports, QcStock, SampleSettings } from '../pages/samples/Insights';
+const PrApproval = () => <Requisitions key="approval" approval />;
+const Temperature = () => <Reports key="temp" qc only="temperature" />;
+const Quarantine = () => <QcStock key="qc" kind="QC" />;
+const Rejected = () => <QcStock key="rej" kind="REJECTED" />;
+const StoreRelease = () => <MfgIncomingQc key="released" released />;
+const SampleReports = () => <Reports key="smp" />;
+const QcReports = () => <Reports key="qcr" qc />;
 import MfgCustomerOrders from '../pages/manufacturing/MfgCustomerOrders';
 import MfgPlantDashboard from '../pages/manufacturing/MfgPlantDashboard';
 import MfgPlanning from '../pages/manufacturing/MfgPlanning';
@@ -294,6 +305,19 @@ export const APP_ROUTES: RouteConfig[] = [
   { id: '1412i', path: '/manufacturing/qc/incoming', component: MfgIncomingQc, title: 'Incoming QC' },
   { id: '1500', path: '/samples', component: Samples, title: 'Sample Register' },
   { id: '1501', path: '/samples/new', component: SampleNew, title: 'Sample Request' },
+  { id: '1502', path: '/samples/dashboard', component: SampleDashboard, title: 'Sample Dashboard' },
+  { id: '1503', path: '/samples/feedback', component: Feedback, title: 'Customer Feedback' },
+  { id: '1504', path: '/samples/qc', component: SampleQc, title: 'Sample QC Inspection' },
+  { id: '1505', path: '/requisitions', component: Requisitions, title: 'Purchase Requisition' },
+  { id: '1506', path: '/requisitions/approval', component: PrApproval, title: 'PR Approval' },
+  { id: '1507', path: '/requisitions/po-tracking', component: PoTracking, title: 'PO Tracking' },
+  { id: '1508', path: '/manufacturing/qc/temperature', component: Temperature, title: 'Temperature Inspection' },
+  { id: '1509', path: '/manufacturing/qc/quarantine', component: Quarantine, title: 'Quarantine Stock' },
+  { id: '1510', path: '/manufacturing/qc/rejected', component: Rejected, title: 'Rejected Material' },
+  { id: '1511', path: '/manufacturing/qc/released', component: StoreRelease, title: 'Store Release' },
+  { id: '1512', path: '/samples/reports', component: SampleReports, title: 'Sample Reports' },
+  { id: '1513', path: '/samples/qc/reports', component: QcReports, title: 'QC Reports' },
+  { id: '1514', path: '/samples/settings', component: SampleSettings, title: 'Settings & Masters' },
   { id: '1413', path: '/manufacturing/customer-orders', component: MfgCustomerOrders, title: 'Customer Orders & Dispatch' },
   { id: '1414', path: '/manufacturing/plant', component: MfgPlantDashboard, title: 'Plant Dashboard' },
   { id: '1417', path: '/manufacturing/stock-report', component: MfgStockReport, title: 'Stock Report' },

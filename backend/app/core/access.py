@@ -55,6 +55,7 @@ MODULES: list[tuple[str, str, str, list[str]]] = [
     ("mfg_packing", "7. Packing — printing job work, artwork & specs", "module", ["view", "create", "edit", "delete", "approve", "cancel", "print"]),
     ("mfg_mis", "9. Management — plant dashboards, MIS & plant settings", "module", ["view", "edit", "export"]),
     ("samples", "Sample & Quality Management", "module", ["view", "create", "edit", "approve", "cancel", "export"]),
+    ("requisition", "Purchase Requisition", "module", ["view", "create", "approve", "export"]),
     ("import_export", "Data Import / Export", "module", ["view", "import", "export"]),
     ("approvals", "Approvals", "module", ["view", "approve", "edit"]),
     ("payment_modes", "Payment Mode Master", "module", ["view", "create", "edit", "delete"]),
@@ -92,18 +93,18 @@ ROLE_TEMPLATES: dict[str, list[str]] = {
     "area_sales_manager": _V("dashboard", "items", "customers", "billing", "sales_return", "stock_transfer", "day_shift", "cash")
         + _F(*_REPORTS),
     "purchase_manager": _V("dashboard", "items", "masters", "outlets", "batches") + _F("suppliers", "purchase_order", "grn",
-        "purchase_return", "accounts") + _F("rep_purchase", "rep_stock"),
+        "purchase_return", "accounts", "requisition") + _V("samples") + _F("rep_purchase", "rep_stock"),
     # plant departments: each sees and works only its own screens
-    "dept_orders": _F("mfg_orders", "customers", "samples"),
-    "dept_ppc": _F("mfg_ppc") + _V("samples"),
+    "dept_orders": _F("mfg_orders", "customers", "samples", "requisition"),
+    "dept_ppc": _F("mfg_ppc") + _V("samples") + ["requisition.view", "requisition.create"],
     "dept_purchase": _F("suppliers", "purchase_order", "purchase_return", "rep_purchase") + _V("items", "masters", "grn", "imports", "samples")
-        + ["imports.po"],
+        + ["imports.po"] + _F("requisition"),
     "dept_store": _F("mfg_store", "grn") + _V("items", "purchase_order", "batches") + ["batches.create", "batches.edit"],
     "dept_qc": _F("mfg_qc") + _V("batches", "samples"),
     "dept_production": _F("mfg_production"),
     "dept_packing": _F("mfg_packing"),
     "dept_fg_store": [f"mfg_store.{a}" for a in ("view", "create", "edit", "print", "export")] + _V("batches", "expiry"),
-    "dept_management": [f"{k}.view" for k, *_ in MODULES if k not in ("users", "settings", "audit")] + _F("mfg_mis", "approvals")
+    "dept_management": [f"{k}.view" for k, *_ in MODULES if k not in ("users", "settings", "audit")] + _F("mfg_mis", "approvals") + ["requisition.approve"]
         + [s for s in ALL_SLUGS if s.startswith("rep_")],
     "accounts_manager": _V("dashboard", "suppliers", "customers", "billing", "grn", "purchase_return") + _F("accounts", "cash", "day_shift")
         + _F("rep_finance", "rep_gst", "rep_sales", "rep_purchase"),
@@ -133,7 +134,7 @@ PATHS: dict[str, str] = {
     "/billing": "billing", "/billing/returns": "sales_return", "/estimates": "estimates", "/shifts": "day_shift",
     "/cash": "cash", "/accounts": "accounts", "/schemes": "schemes", "/import-export": "import_export",
     "/users": "users", "/roles": "users", "/permissions": "users", "/access": "users", "/company": "settings",
-    "/samples": "samples", "/audit-logs": "audit", "/stock-reports": "rep_stock", **MFG_PATHS,
+    "/samples": "samples", "/samples/qc": "mfg_qc", "/requisitions": "requisition", "/audit-logs": "audit", "/stock-reports": "rep_stock", **MFG_PATHS,
     "/settings/users": "users", "/settings/company": "settings",
     # screen paths whose module differs from their URL prefix
     "/masters/suppliers": "suppliers", "/masters/customers": "customers", "/inventory/batches": "batches", "/inventory/expiry-dashboard": "expiry",
@@ -460,4 +461,9 @@ if __name__ == "__main__":  # self-check: python -m app.core.access
     assert classify("/api/v1/samples/3/approve", "POST") == ("samples", "approve")
     assert classify("/api/v1/samples/3/cancel", "POST") == ("samples", "cancel")
     assert classify("/api/v1/samples/3/move", "POST") == ("samples", "create")
+    assert classify("/api/v1/samples/qc/items/4", "POST") == ("mfg_qc", "approve")
+    assert classify("/api/v1/samples/3/feedback", "POST") == ("samples", "create")
+    assert classify("/api/v1/requisitions/3/approve", "POST") == ("requisition", "approve")
+    assert classify("/api/v1/requisitions/3/submit", "POST") == ("requisition", "create")
+    assert classify("/api/v1/purchases/po/from-pr/3", "POST") == ("purchase_order", "create")
     print("access OK")

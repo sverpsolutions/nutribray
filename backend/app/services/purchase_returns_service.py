@@ -189,6 +189,12 @@ async def create_return(db: AsyncSession, data, user_id: Optional[int]) -> pr:
 
     rows = []
     if g:
+        from sqlalchemy import text
+        held = (await db.execute(text("""SELECT 1 FROM unit_wise_purchase_items WHERE purchase_id = :g AND qc_status = 'PENDING'
+            AND COALESCE(quarantined_qty, 0) > 0 AND product_id = ANY(:p) LIMIT 1"""),
+            {"g": g.id, "p": [r.product_id for r in data.items]})).first()
+        if held:
+            raise ValueError("This material is still waiting for QC. Record the QC result first, then return the rejected quantity.")
         grn_items = await grn_lines(db, g)
         # Index by (product_id, batch_no) and fallback by product_id
         lines_by_batch = {(l["product_id"], (l.get("batch_no") or "").strip()): l for l in grn_items}

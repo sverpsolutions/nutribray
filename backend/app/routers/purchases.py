@@ -399,12 +399,23 @@ async def list_pos(
     return {"data": result, "total": total, "page": page, "per_page": per_page}
 
 
+async def _po_status(db, user, requested: str) -> str:
+    """draft | pending_approval | approved; "approved" only for users with the Purchase Order approve permission."""
+    if requested == "draft":
+        return "draft"
+    if requested == "approved":
+        if user.role in ("admin", "superadmin") or "purchase_order.approve" in await access.effective_permissions(db, user.user_id, user.role, None):
+            return "approved"
+    return "pending_approval"
+
+
 @router.post("/po")
 async def create_po(
     body: po_create,
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
+    body.status = await _po_status(db, user, body.status)
     access.check_outlet(body.outlet_id)
     await access.check_products(db, [it.product_id for it in body.items])
     po_no = body.po_no or await _next_po_no(db)
@@ -419,7 +430,7 @@ async def create_po(
             po_no=po_no, supplier_id=body.supplier_id, outlet_id=body.outlet_id,
             po_date=body.po_date, expected_date=body.expected_date,
             delivery_days=body.delivery_days, total_amount=body.total_amount,
-            status=body.status, approval_status="draft" if body.status == "draft" else ("approved" if body.status == "approved" else "pending_approval"),
+            status=body.status, approval_status=body.status,
             markdown_enabled=body.markdown_enabled, terms=body.terms, notes=body.notes,
             created_by=user.user_id,
         )
@@ -482,6 +493,7 @@ async def create_multi_po(
     user=Depends(get_current_user),
 ):
     await access.check_products(db, [it.product_id for it in body.items])
+    body.status = await _po_status(db, user, body.status)
     for it in body.items:
         for oid in (it.distributions or {}):
             access.check_outlet(int(oid))
@@ -496,7 +508,7 @@ async def create_multi_po(
             po_no=master_po_no, supplier_id=body.supplier_id, outlet_id=None,
             po_date=body.po_date, expected_date=body.expected_date,
             delivery_days=body.delivery_days, total_amount=body.total_amount,
-            status=body.status, approval_status="draft" if body.status == "draft" else ("approved" if body.status == "approved" else "pending_approval"),
+            status=body.status, approval_status=body.status,
             markdown_enabled=body.markdown_enabled, terms=body.terms, notes=body.notes,
             created_by=user.user_id, is_master=True
         )
@@ -545,7 +557,7 @@ async def create_multi_po(
                 po_no=child_po_no, supplier_id=body.supplier_id, outlet_id=oid,
                 po_date=body.po_date, expected_date=body.expected_date,
                 delivery_days=body.delivery_days, total_amount=Decimal("0"),
-                status=body.status, approval_status="draft" if body.status == "draft" else ("approved" if body.status == "approved" else "pending_approval"),
+                status=body.status, approval_status=body.status,
                 markdown_enabled=body.markdown_enabled, terms=body.terms, notes=body.notes,
                 created_by=user.user_id, is_master=False, parent_po_id=h.id
             )
@@ -1414,6 +1426,11 @@ async def create_purchase(
                     batch_id=it.get("batch_id"),
                     expiry_date=it.get("expiry_date"),
                 )
+
+        if not is_draft:      # received goods wait in the Quarantine store until QC releases them
+            await db.flush()
+            from app.routers.mfg_production import quarantine_grn
+            await quarantine_grn(db, h.id, user)
 
         await write_audit(
             db=db, module="purchases", action="create_purchase",

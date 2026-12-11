@@ -125,6 +125,10 @@ import MfgPrinting from './pages/manufacturing/MfgPrinting';
 import MfgProduction from './pages/manufacturing/MfgProduction';
 import MfgIncomingQc from './pages/manufacturing/MfgIncomingQc';
 import Samples from './pages/samples/Samples';
+import Feedback from './pages/samples/Feedback';
+import SampleQc from './pages/samples/SampleQc';
+import Requisitions, { PoTracking } from './pages/samples/Requisitions';
+import { SampleDashboard, Reports, QcStock, SampleSettings } from './pages/samples/Insights';
 import MfgCustomerOrders from './pages/manufacturing/MfgCustomerOrders';
 import MfgPlantDashboard from './pages/manufacturing/MfgPlantDashboard';
 import MfgPlanning from './pages/manufacturing/MfgPlanning';
@@ -328,6 +332,19 @@ const App = () => {
             <Route path="manufacturing/qc/incoming" element={<MfgIncomingQc />} />
             <Route path="samples" element={<Samples />} />
             <Route path="samples/new" element={<Samples create />} />
+            <Route path="samples/dashboard" element={<SampleDashboard />} />
+            <Route path="samples/feedback" element={<Feedback />} />
+            <Route path="samples/qc" element={<SampleQc />} />
+            <Route path="requisitions" element={<Requisitions />} />
+            <Route path="requisitions/approval" element={<Requisitions key="approval" approval />} />
+            <Route path="requisitions/po-tracking" element={<PoTracking />} />
+            <Route path="manufacturing/qc/temperature" element={<Reports key="temp" qc only="temperature" />} />
+            <Route path="manufacturing/qc/quarantine" element={<QcStock key="qc" kind="QC" />} />
+            <Route path="manufacturing/qc/rejected" element={<QcStock key="rej" kind="REJECTED" />} />
+            <Route path="manufacturing/qc/released" element={<MfgIncomingQc key="released" released />} />
+            <Route path="samples/reports" element={<Reports key="smp" />} />
+            <Route path="samples/qc/reports" element={<Reports key="qcr" qc />} />
+            <Route path="samples/settings" element={<SampleSettings />} />
             <Route path="manufacturing/customer-orders" element={<MfgCustomerOrders />} />
             <Route path="manufacturing/plant" element={<MfgPlantDashboard />} />
             <Route path="manufacturing/material-planning" element={<MfgPlanning />} />

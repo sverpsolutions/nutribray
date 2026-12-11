@@ -59,6 +59,21 @@ class note_in(BaseModel):
     send_back: bool = False
 
 
+async def save_upload(file: UploadFile) -> str:
+    """Image / PDF / Word / Excel up to 10 MB under uploads/samples; returns its URL path."""
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in FILE_TYPES:
+        raise HTTPException(400, "Attach an image, PDF, Word or Excel file.")
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(400, "File is larger than 10 MB.")
+    os.makedirs("uploads/samples", exist_ok=True)
+    name = f"smp_{datetime.now():%Y%m%d%H%M%S}_{uuid.uuid4().hex}{ext}"
+    with open(os.path.join("uploads/samples", name), "wb") as fh:
+        fh.write(data)
+    return f"/uploads/samples/{name}"
+
+
 async def _get(db, rid: int, lock: bool = False) -> dict:
     r = (await db.execute(text("SELECT * FROM smp_requests WHERE id = :i" + (" FOR UPDATE" if lock else "")), {"i": rid})).mappings().first()
     if not r:
@@ -86,7 +101,9 @@ async def _save_items(db, rid: int, items: list[item_in]):
 
 @router.get("/lookups")
 async def lookups(db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
+    days = (await db.execute(text("SELECT value FROM smp_settings WHERE key = 'default_feedback_days'"))).scalar()
     return {
+        "default_feedback_days": int(days or 2),
         "customers": await _rows(db, "SELECT id, name FROM customers ORDER BY name LIMIT 2000"),
         "suppliers": await _rows(db, "SELECT id, name FROM suppliers ORDER BY name LIMIT 2000"),
         "outlets": await _rows(db, "SELECT id, outlet_name AS name FROM outlets ORDER BY outlet_name"),
@@ -222,17 +239,8 @@ async def attach(rid: int, file: UploadFile = File(...), db: AsyncSession = Depe
     r = await _get(db, rid)
     if r["status"] == "CANCELLED":
         raise HTTPException(400, "This request is cancelled.")
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in FILE_TYPES:
-        raise HTTPException(400, "Attach an image, PDF, Word or Excel file.")
-    data = await file.read()
-    if len(data) > 10 * 1024 * 1024:
-        raise HTTPException(400, "File is larger than 10 MB.")
-    os.makedirs("uploads/samples", exist_ok=True)
-    name = f"smp_{datetime.now():%Y%m%d%H%M%S}_{uuid.uuid4().hex}{ext}"
-    with open(os.path.join("uploads/samples", name), "wb") as fh:
-        fh.write(data)
+    path = await save_upload(file)
     await db.execute(text("INSERT INTO smp_attachments (request_id, filename, path, uploaded_by) VALUES (:i, :f, :p, :u)"),
-                     {"i": rid, "f": (file.filename or name)[:200], "p": f"/uploads/samples/{name}", "u": user.user_id})
+                     {"i": rid, "f": (file.filename or "file")[:200], "p": path, "u": user.user_id})
     await db.commit()
-    return {"success": True}
+    return {"success": True, "path": path}

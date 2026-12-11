@@ -3,6 +3,8 @@ import { toast } from 'react-hot-toast';
 import api from '../../api/axios';
 import Modal from '../../components/ui/Modal';
 import { ItemPicker, Stat, Table, btn, btnPri, btnSec, err, inp, printDoc } from '../manufacturing/mfgShared';
+import { PrForm } from './Requisitions';
+import { Pill } from './shared';
 
 // Sample & Quality Management, stage 1: Sample Request (the form) and Sample Register (list, approval, dispatch, history).
 const STATUS: Record<string, [string, string]> = {   // label, colour class
@@ -78,7 +80,9 @@ function Form({ edit, onClose, onDone }: { edit: any; onClose: () => void; onDon
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [custom, setCustom] = useState(![1, 2, 3, 5].includes(Number(h.feedback_days)));
-  useEffect(() => { api.get('/samples/lookups').then((r) => setLook(r.data)).catch(err); }, []);
+  useEffect(() => {
+    api.get('/samples/lookups').then((r) => { setLook(r.data); if (!edit) setH((o: any) => ({ ...o, feedback_days: r.data.default_feedback_days })); }).catch(err);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (k: string, v: any) => setH((o: any) => ({ ...o, [k]: v }));
   const setItem = (n: number, patch: any) => setItems((a) => a.map((it, i) => (i === n ? { ...it, ...patch } : it)));
   const bad = h.purpose.trim().length < 3 || !(Number(h.feedback_days) >= 1) || items.some((i) => i.sample_name.trim().length < 2 || !(Number(i.qty) > 0) || !i.uom);
@@ -174,10 +178,12 @@ function Detail({ id, onClose, onChange, onEdit }: { id: number; onClose: () => 
   const [r, setR] = useState<any>(null);
   const [note, setNote] = useState('');
   const [sent, setSent] = useState(today());
+  const [pr, setPr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const load = () => api.get(`/samples/${id}`).then((x) => setR(x.data)).catch((e) => { err(e); onClose(); });
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!r) return null;
+  if (pr) return <PrForm initial={pr} onClose={() => setPr(null)} onDone={() => { setPr(null); load(); onChange(); }} />;
   const act = async (url: string, body: any) => {
     setBusy(true);
     try { await api.post(`/samples/${id}/${url}`, { remarks: note || null, ...body }); setNote(''); await load(); onChange(); toast.success('Saved'); }
@@ -201,6 +207,7 @@ function Detail({ id, onClose, onChange, onEdit }: { id: number; onClose: () => 
         ['Sample', (i) => <>{i.sample_name}<div className="text-[11px] text-slate-500">{[i.item_code || i.product, i.category, i.description].filter(Boolean).join(' · ')}</div></>],
         ['Qty', (i) => `${i.qty} ${i.uom}`, 'text-right'], ['Cost', (i) => i.cost ?? '—', 'text-right'], ['Parameters', (i) => i.parameters || '—'],
         ['Expected', (i) => i.expected_spec || '—'], ['Actual', (i) => i.actual_spec || '—'],
+        ['Customer', (i) => <Pill s={i.feedback_status} />], ['QC', (i) => <Pill s={i.qc_status} />],
       ]} />
       {r.files.length > 0 && <div className="flex flex-wrap gap-3 mt-3 text-sm">{r.files.map((x: any) => <a key={x.id} href={x.path} target="_blank" rel="noreferrer" className="text-indigo-700 hover:underline"><i className="fas fa-paperclip mr-1" />{x.filename}</a>)}</div>}
 
@@ -211,6 +218,8 @@ function Detail({ id, onClose, onChange, onEdit }: { id: number; onClose: () => 
             {r.status === 'DRAFT' && <><button className={btnSec} onClick={() => onEdit(r)}>Edit</button><button className={btnPri} disabled={busy} onClick={() => act('move', { action: 'submit' })}>Submit for approval</button></>}
             {r.status === 'PENDING_APPROVAL' && <><button className={btnSec} disabled={busy || !note.trim()} onClick={() => act('approve', { send_back: true })}>Send back</button><button className={btnPri} disabled={busy} onClick={() => act('approve', {})}>Approve (sample prepared)</button></>}
             {r.status === 'PREPARED' && <><L label="Dispatch date"><input type="date" max={today()} className={inp} value={sent} onChange={(e) => setSent(e.target.value)} /></L><button className={btnPri} disabled={busy} onClick={() => act('move', { action: 'send', dispatch_date: sent })}>Mark sent to customer</button></>}
+            {['MODIFICATION_REQUIRED', 'QC_REJECTED'].includes(r.status) && <><L label="Dispatch date"><input type="date" max={today()} className={inp} value={sent} onChange={(e) => setSent(e.target.value)} /></L><button className={btnPri} disabled={busy || note.trim().length < 3} onClick={() => act('resend', { dispatch_date: sent, changes: note })}>Send modified sample (write what changed)</button></>}
+            {r.status === 'APPROVED_FOR_PURCHASE' && <button className={btnPri} onClick={() => api.get(`/requisitions/from-sample/${id}`).then((x) => setPr(x.data)).catch(err)}>Convert to Purchase Requisition</button>}
             {r.status === 'FEEDBACK_PENDING' && <button className={btnSec} disabled={busy || !note.trim()} onClick={() => act('move', { action: 'close' })}>Close request</button>}
             <button className={`${btn} text-[var(--st-bad)]`} disabled={busy || !note.trim()} onClick={() => act('cancel', {})}>Cancel request</button>
           </div>

@@ -37,8 +37,23 @@ const ALL_SECTIONS = [
     label: 'Sample & Quality Management',
     icon: 'fas fa-flask',
     children: [
+      { label: 'Sample Dashboard', to: '/samples/dashboard', icon: 'fas fa-tachometer-alt' },
       { label: 'Sample Request', to: '/samples/new', icon: 'fas fa-plus-circle' },
       { label: 'Sample Register', to: '/samples', icon: 'fas fa-list-alt' },
+      { label: 'Customer Feedback', to: '/samples/feedback', icon: 'fas fa-comments' },
+      { label: 'Sample QC Inspection', to: '/samples/qc', icon: 'fas fa-vial' },
+      { label: 'Purchase Requisition', to: '/requisitions', icon: 'fas fa-clipboard-list' },
+      { label: 'PR Approval', to: '/requisitions/approval', icon: 'fas fa-check-double' },
+      { label: 'Purchase Order Tracking', to: '/requisitions/po-tracking', icon: 'fas fa-route' },
+      { label: 'PO QC Inspection', to: '/manufacturing/qc/incoming', icon: 'fas fa-vial' },
+      { label: 'Temperature Inspection', to: '/manufacturing/qc/temperature', icon: 'fas fa-thermometer-half' },
+      { label: 'Quarantine Stock', to: '/manufacturing/qc/quarantine', icon: 'fas fa-lock' },
+      { label: 'QC Approval', to: '/manufacturing/qc', icon: 'fas fa-check-circle' },
+      { label: 'Rejected Material', to: '/manufacturing/qc/rejected', icon: 'fas fa-times-circle' },
+      { label: 'Store Release', to: '/manufacturing/qc/released', icon: 'fas fa-dolly' },
+      { label: 'Sample Reports', to: '/samples/reports', icon: 'fas fa-chart-bar' },
+      { label: 'QC Reports', to: '/samples/qc/reports', icon: 'fas fa-chart-line' },
+      { label: 'Settings & Masters', to: '/samples/settings', icon: 'fas fa-cog' },
     ],
   },
   // plant departments, in the order work flows through the plant; each user sees only their department's screens
@@ -84,7 +99,7 @@ const ALL_SECTIONS = [
     label: '5. QA/QC',
     icon: 'fas fa-microscope',
     children: [
-      { label: 'Incoming QC (after GRN)', to: '/manufacturing/qc/incoming', icon: 'fas fa-vial' },
+      { label: 'PO QC Inspection (after GRN)', to: '/manufacturing/qc/incoming', icon: 'fas fa-vial' },
       { label: 'QC — Batch Approval', to: '/manufacturing/qc', icon: 'fas fa-check-circle' },
       { label: 'Batch Traceability', to: '/manufacturing/traceability', icon: 'fas fa-sitemap' },
     ],
@@ -421,7 +436,8 @@ export default function Sidebar({ collapsed, onToggle, isPinned, onPinToggle }: 
                     {section.children?.map(child => (
                       <NavLink 
                         key={child.to} 
-                        to={child.to} 
+                        to={child.to}
+                        end={section.children!.some(c => c.to.startsWith(child.to + '/'))}
                         className={({ isActive: routeActive }) => { const [cp, cq] = child.to.split('?'); const isActive = routeActive && (cq ? location.search === '?' + cq : (cp !== '/products/list' || !location.search)); return `flex items-center h-[34px] px-2.5 rounded-md text-[13px] transition-colors ${isActive ? 'bg-[var(--sb-active)] text-[var(--sb-strong)] font-semibold' : 'text-[var(--sb-text)] hover:bg-[var(--sb-hover)] hover:text-[var(--sb-strong)]'}`; }}
                       >
                         <span className="truncate">{child.label}</span>

@@ -24,6 +24,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.routers.mfg_setup import ADMIN, _audit, _not_own, _rows
 from app.services import mfg_stock_service as stk
+from app.services import qc_rules
 from app.services.billing_service import _update_product_stock, _write_stock_ledger
 from app.services.manufacturing_service import get_next_order_no
 
@@ -607,7 +608,8 @@ async def _qc_pending(db, outlet_id, product_id) -> Decimal:
     """Base qty of this item at this outlet that came in on a GRN and has not been through incoming QC yet."""
     rows = (await db.execute(text("""SELECT pi.qty + COALESCE(pi.free_qty, 0) AS q, pi.unit FROM unit_wise_purchase_items pi
         JOIN unit_wise_purchases p ON p.id = pi.purchase_id WHERE pi.product_id = :p AND pi.qc_status = 'PENDING'
-        AND p.status <> 'draft' AND p.outlet_id IS NOT DISTINCT FROM CAST(:o AS INT)"""), {"p": product_id, "o": outlet_id})).all()
+        AND p.status <> 'draft' AND COALESCE(pi.quarantined_qty, 0) = 0
+        AND p.outlet_id IS NOT DISTINCT FROM CAST(:o AS INT)"""), {"p": product_id, "o": outlet_id})).all()
     return sum([await stk.to_base(db, product_id, r.q, r.unit) for r in rows], Decimal("0"))
 
 
@@ -630,6 +632,26 @@ async def _outlet_to_store(db, user, outlet_id, store_id, product_id, q, unit, q
     await stk.post(db, txn_type="INWARD", product_id=product_id, qty_base=q, from_store=None, to_store=store_id, user_id=user.user_id,
                    batch_no=batch_no or "", brand_id=brand_id or 0, unit_entered=unit, qty_entered=qty_entered, ref_type="outlet",
                    ref_id=outlet_id, ref_no=ref_no, doc_no=doc_no, remarks=remarks)
+
+
+async def quarantine_grn(db, purchase_id: int, user):
+    """Called when a GRN is saved: every line goes straight into the Quarantine store, so it is not available stock
+    until QC releases it."""
+    qc_store = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'QC' AND is_active ORDER BY id LIMIT 1"))).scalar()
+    if not qc_store:
+        return
+    lines = (await db.execute(text("""SELECT pi.id, pi.product_id, pi.qty + COALESCE(pi.free_qty, 0) AS q, pi.unit, pi.batch_no,
+        p.outlet_id, p.purchase_no FROM unit_wise_purchase_items pi JOIN unit_wise_purchases p ON p.id = pi.purchase_id
+        WHERE p.id = :i AND p.status <> 'draft' AND pi.qc_status = 'PENDING' AND COALESCE(pi.quarantined_qty, 0) = 0 ORDER BY pi.id"""),
+        {"i": purchase_id})).all()
+    if not lines:
+        return
+    no = await stk.next_doc(db, "QRN")
+    for ln in lines:
+        q = await stk.to_base(db, ln.product_id, ln.q, ln.unit)
+        await _outlet_to_store(db, user, ln.outlet_id, qc_store, ln.product_id, q, ln.unit, ln.q, ln.batch_no, 0, ln.purchase_no, no,
+                               "Received, waiting for QC", "QC", skip_qc_check=True)
+        await db.execute(text("UPDATE unit_wise_purchase_items SET quarantined_qty = :q WHERE id = :i"), {"q": ln.q, "i": ln.id})
 
 
 @router.post("/stock/inward")
@@ -657,9 +679,13 @@ async def incoming_qc_list(status: str = "PENDING", db: AsyncSession = Depends(g
     done = status != "PENDING"
     rows = await _rows(db, f"""SELECT pi.id, p.id AS purchase_id, p.purchase_no, p.invoice_no, p.invoice_date, p.outlet_id, s.name AS supplier,
         pi.product_id, pr.name AS item, pr.item_type, pi.unit, pi.qty + COALESCE(pi.free_qty, 0) AS received, pi.batch_no, pi.expiry_date,
-        pi.qc_status, pi.accepted_qty, pi.rejected_qty, pi.inspection_reference, pi.supplier_lot_no, pi.coa_attachment
+        pi.qc_status, pi.accepted_qty, pi.rejected_qty, pi.inspection_reference, pi.supplier_lot_no, pi.coa_attachment,
+        pi.quarantined_qty, t.name AS temperature_category, t.min_c, t.max_c
         FROM unit_wise_purchase_items pi JOIN unit_wise_purchases p ON p.id = pi.purchase_id JOIN products pr ON pr.id = pi.product_id
         LEFT JOIN suppliers s ON s.id = p.supplier_id
+        LEFT JOIN LATERAL (SELECT tc.name, tc.min_c, tc.max_c FROM item_packaging_master pk
+            JOIN temperature_category_master tc ON tc.id = pk.temperature_category_id
+            WHERE pk.product_id = pi.product_id AND pk.is_active LIMIT 1) t ON TRUE
         WHERE p.status <> 'draft' AND {"pi.qc_status <> 'PENDING'" if done else "pi.qc_status = 'PENDING'"}
         ORDER BY p.id {"DESC" if done else "ASC"}, pi.id LIMIT 500""")
     stores = await _rows(db, "SELECT id, name, kind FROM mfg_stores WHERE is_active AND kind IN ('RAW','PACKAGING','PLAIN_TIN','PRINTED') ORDER BY id")
@@ -674,6 +700,11 @@ class incoming_qc_in(BaseModel):
     supplier_lot_no: Optional[str] = Field(None, max_length=100)
     coa_ref: Optional[str] = Field(None, max_length=255)
     remarks: str = Field(min_length=3, max_length=500)
+    temperature_c: Optional[Decimal] = Field(None, ge=-100, le=200)
+    min_c: Optional[Decimal] = None
+    max_c: Optional[Decimal] = None
+    results: list[qc_rules.result_in] = []
+    attachment: Optional[str] = Field(None, max_length=300)
 
 
 @router.post("/qc/incoming/{item_id}")
@@ -691,26 +722,54 @@ async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession =
         raise HTTPException(400, f"Accepted + rejected must equal the received quantity {received.normalize():f} {r['unit']}.")
     if b.accepted_qty > 0 and not b.to_store_id:
         raise HTTPException(400, "Choose the store the accepted material goes into.")
+    # temperature: the item's configured range wins over anything typed on the screen
+    cfg = (await db.execute(text("""SELECT tc.min_c, tc.max_c FROM item_packaging_master pk
+        JOIN temperature_category_master tc ON tc.id = pk.temperature_category_id WHERE pk.product_id = :p AND pk.is_active LIMIT 1"""),
+        {"p": r["product_id"]})).first()
+    lo, hi = (cfg.min_c, cfg.max_c) if cfg and (cfg.min_c is not None or cfg.max_c is not None) else (b.min_c, b.max_c)
+    if cfg and (cfg.min_c is not None or cfg.max_c is not None) and b.temperature_c is None:
+        raise HTTPException(400, "This item needs a temperature reading.")
+    temp_fail = b.temperature_c is not None and ((lo is not None and b.temperature_c < lo) or (hi is not None and b.temperature_c > hi))
+    failed = temp_fail or any(qc_rules.evaluate(x) == "FAIL" for x in b.results)
+    if failed and b.accepted_qty > 0 and user.role not in ADMIN + ("manager",):
+        raise HTTPException(403, ("Temperature is outside the required range" if temp_fail else "A quality check failed")
+                            + ". Reject the material, or ask a manager to accept it with a reason.")
     no = await stk.next_doc(db, "IQC")
     ref = f"{r['purchase_no']} QC {b.inspection_no or no}"
+    quarantined = stk.d(r["quarantined_qty"]) > 0
+    qc_store = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'QC' AND is_active ORDER BY id LIMIT 1"))).scalar() if quarantined else None
+
+    async def release(store_id, qty, kind, note):
+        q = await stk.to_base(db, r["product_id"], qty, r["unit"])
+        if quarantined:        # held since the GRN: Quarantine → store
+            await stk.post(db, txn_type="QC_ACCEPT" if kind != "REJECTED" else "QC_REJECT", product_id=r["product_id"], qty_base=q,
+                           from_store=qc_store, to_store=store_id, user_id=user.user_id, batch_no=r["batch_no"] or "",
+                           unit_entered=r["unit"], qty_entered=qty, ref_type="grn", ref_id=r["purchase_id"], ref_no=ref, doc_no=no, remarks=note)
+        else:                  # GRN saved before quarantine posting: still at the outlet
+            await _outlet_to_store(db, user, r["outlet_id"], store_id, r["product_id"], q, r["unit"], qty, r["batch_no"], 0,
+                                   ref, no, note, kind, skip_qc_check=True)
+
     if b.accepted_qty > 0:
         kind = (await db.execute(text("SELECT kind FROM mfg_stores WHERE id = :s AND is_active"), {"s": b.to_store_id})).scalar()
         if kind not in ("RAW", "PACKAGING", "PLAIN_TIN", "PRINTED"):
             raise HTTPException(400, "Accepted material goes into the Raw Material, Packaging, Plain Tin or Printed Tin store.")
-        q = await stk.to_base(db, r["product_id"], b.accepted_qty, r["unit"])
-        await _outlet_to_store(db, user, r["outlet_id"], b.to_store_id, r["product_id"], q, r["unit"], b.accepted_qty, r["batch_no"], 0,
-                               ref, no, f"QC accepted: {b.remarks}", kind, skip_qc_check=True)
+        await release(b.to_store_id, b.accepted_qty, kind, f"QC accepted: {b.remarks}")
     if b.rejected_qty > 0:
         rej = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'REJECTED' AND is_active ORDER BY id LIMIT 1"))).scalar()
         if not rej:
             raise HTTPException(400, "No Rejected Material store is set up.")
-        q = await stk.to_base(db, r["product_id"], b.rejected_qty, r["unit"])
-        await _outlet_to_store(db, user, r["outlet_id"], rej, r["product_id"], q, r["unit"], b.rejected_qty, r["batch_no"], 0,
-                               ref, no, f"QC rejected: {b.remarks}", "REJECTED", skip_qc_check=True)
+        await release(rej, b.rejected_qty, "REJECTED", f"QC rejected: {b.remarks}")
     status = "ACCEPTED" if b.rejected_qty == 0 else "REJECTED" if b.accepted_qty == 0 else "PARTIAL"
     await db.execute(text("""UPDATE unit_wise_purchase_items SET qc_status = :st, accepted_qty = :a, rejected_qty = :rj, quarantined_qty = 0,
         inspection_reference = :ins, supplier_lot_no = COALESCE(:lot, supplier_lot_no), coa_attachment = :coa WHERE id = :i"""),
         {"st": status, "a": b.accepted_qty, "rj": b.rejected_qty, "ins": b.inspection_no or no, "lot": b.supplier_lot_no, "coa": b.coa_ref, "i": item_id})
+    if b.temperature_c is not None:
+        await db.execute(text("""INSERT INTO temperature_checks (purchase_item_id, product_id, min_c, max_c, actual_c, result, remarks, checked_by)
+            VALUES (:i, :p, :lo, :hi, :a, :r, :m, :u)"""), {"i": item_id, "p": r["product_id"], "lo": lo, "hi": hi, "a": b.temperature_c,
+            "r": "FAIL" if temp_fail else "PASS", "m": b.remarks[:300], "u": user.user_id})
+    if b.results:
+        await qc_rules.save_inspection(db, inspection_no=no, source="GRN", results=b.results, user_id=user.user_id, inspection_date=date.today(),
+                                       purchase_item_id=item_id, remarks=b.remarks, attachment=b.attachment, force_fail=temp_fail)
     await db.execute(text("""UPDATE unit_wise_purchases SET qc_status = CASE WHEN EXISTS (SELECT 1 FROM unit_wise_purchase_items
         WHERE purchase_id = :p AND qc_status = 'PENDING') THEN 'PENDING' ELSE 'DONE' END WHERE id = :p"""), {"p": r["purchase_id"]})
     await _audit(db, user, "incoming_qc", item_id, no, f"{no}: {r['purchase_no']} item #{r['product_id']} {status} "

@@ -1,6 +1,13 @@
 # Sample Management, Purchase Requisition & QC — analysis and plan
 
-Status: stage 1 built (Sample Request, Sample Register, approval, dispatch, history, attachments). Stages 2–6 not started.
+Status: stages 1–6 built.
+
+Changes in behaviour after deploying:
+- A saved GRN goes straight into the Quarantine store. It is available only after PO QC releases it. GRNs saved earlier and still pending QC work as before.
+- A PO is created as "pending approval" unless the user has PO approve permission.
+- A GRN cannot be returned to the supplier until QC is recorded.
+
+Not built: e-mail / WhatsApp reminders (overdue feedback shows in red on screen), a separate store-release step after QC (QC releases directly).
 Your document stops in Phase 9 (Temperature Check) after "Required Temperature". This plan covers Phases 1–9 and the menu list; the rest is needed before stages 5 and 6 are final.
 
 ## 1. The existing software

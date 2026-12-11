@@ -3,6 +3,7 @@ import { toast } from 'react-hot-toast';
 import api from '../../api/axios';
 import Modal from '../../components/ui/Modal';
 import { Badge, Table, Tabs, btnPri, btnSec, err, fmt, inp } from './mfgShared';
+import { ParamRows, autoResult, rowsBody, rowsReady, upload, type Row } from '../samples/shared';
 
 // QA/QC department: every purchased line (GRN) waits here until QC accepts or rejects it.
 // Accepted qty moves into the plant store, rejected qty into the Rejected store (returned to the supplier from there).
@@ -11,8 +12,9 @@ const L = ({ label, children }: { label: string; children: any }) => (
   <label className="block"><span className="block text-xs font-semibold text-slate-600 mb-1">{label}</span>{children}</label>
 );
 
-export default function MfgIncomingQc() {
-  const [tab, setTab] = useState(TABS[0]);
+/** PO QC Inspection; released=true opens on the lines already released to stores. */
+export default function MfgIncomingQc({ released = false }: { released?: boolean }) {
+  const [tab, setTab] = useState(TABS[released ? 1 : 0]);
   const [data, setData] = useState<{ rows: any[]; stores: any[] }>({ rows: [], stores: [] });
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<any>(null);
@@ -23,8 +25,8 @@ export default function MfgIncomingQc() {
   const pending = tab === TABS[0];
   return (
     <div className="p-4 w-full">
-      <h1 className="text-xl font-bold text-slate-800 mb-1"><i className="fas fa-vial text-indigo-600 mr-2" />Incoming QC — Purchased Material</h1>
-      <p className="text-xs text-slate-500 mb-4">Every GRN line waits here. Stock cannot move into the plant until QC records the result: accepted quantity goes to the plant store, rejected quantity to the Rejected store for return to the supplier.</p>
+      <h1 className="text-xl font-bold text-slate-800 mb-1"><i className="fas fa-vial text-indigo-600 mr-2" />{released ? 'Store Release' : 'PO QC Inspection — Purchased Material'}</h1>
+      <p className="text-xs text-slate-500 mb-4">Goods received on a GRN sit in Quarantine until QC records the result: accepted quantity is released to the store, rejected quantity goes to the Rejected store for return to the supplier.</p>
       <Tabs tabs={TABS} value={tab} onChange={setTab} />
       <div className="flex gap-2 mb-3">
         <input className={`${inp} w-80`} placeholder="GRN / invoice / supplier / item / batch" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -52,6 +54,12 @@ function Decide({ line, stores, onClose, onDone }: { line: any; stores: any[]; o
   const [f, setF] = useState({ accepted_qty: String(received), rejected_qty: '0', to_store_id: guess ? String(guess.id) : '',
     inspection_no: '', supplier_lot_no: line.batch_no || '', coa_ref: '', remarks: '' });
   const [busy, setBusy] = useState(false);
+  const [rows, setRows] = useState<Row[]>([]);
+  const [t, setT] = useState({ actual: '', min: line.min_c ?? '', max: line.max_c ?? '' });
+  const [photo, setPhoto] = useState<File | null>(null);
+  const configured = line.min_c !== null || line.max_c !== null;
+  const tempFail = t.actual !== '' && ((t.min !== '' && Number(t.actual) < Number(t.min)) || (t.max !== '' && Number(t.actual) > Number(t.max)));
+  const failed = tempFail || rows.some((r) => (autoResult(r) || r.result) === 'FAIL');
   const set = (k: string, v: string) => setF((o) => {
     const n = { ...o, [k]: v };   // keep accepted + rejected = received
     if (k === 'accepted_qty') n.rejected_qty = String(+(received - Number(v || 0)).toFixed(3));
@@ -59,17 +67,20 @@ function Decide({ line, stores, onClose, onDone }: { line: any; stores: any[]; o
     return n;
   });
   const acc = Number(f.accepted_qty || 0), rej = Number(f.rejected_qty || 0);
-  const bad = acc < 0 || rej < 0 || Math.abs(acc + rej - received) > 0.0005 || f.remarks.trim().length < 3 || (acc > 0 && !f.to_store_id);
+  const bad = acc < 0 || rej < 0 || Math.abs(acc + rej - received) > 0.0005 || f.remarks.trim().length < 3 || (acc > 0 && !f.to_store_id) || (configured && t.actual === '') || !rowsReady(rows);
   const save = async () => {
     setBusy(true);
     try {
-      const r = await api.post(`/manufacturing/qc/incoming/${line.id}`, { ...f, accepted_qty: acc, rejected_qty: rej, to_store_id: f.to_store_id ? Number(f.to_store_id) : null });
+      const attachment = photo ? await upload('/samples/qc/files', photo) : null;
+      const r = await api.post(`/manufacturing/qc/incoming/${line.id}`, { ...f, accepted_qty: acc, rejected_qty: rej, to_store_id: f.to_store_id ? Number(f.to_store_id) : null,
+        temperature_c: t.actual === '' ? null : Number(t.actual), min_c: t.min === '' ? null : Number(t.min), max_c: t.max === '' ? null : Number(t.max),
+        results: rowsBody(rows), attachment });
       toast.success(`${r.data.doc_no}: ${r.data.qc_status.toLowerCase()}`);
       onDone();
     } catch (e) { err(e); } finally { setBusy(false); }
   };
   return (
-    <Modal open onClose={onClose} title={`QC · ${line.purchase_no} · ${line.item}`} width="max-w-2xl">
+    <Modal open onClose={onClose} title={`QC · ${line.purchase_no} · ${line.item}`} width="full">
       <div className="text-sm text-slate-600 mb-3">
         {line.supplier} · invoice {line.invoice_no} · batch {line.batch_no || '—'} · received <b>{fmt(received)} {line.unit}</b>
       </div>
@@ -90,6 +101,16 @@ function Decide({ line, stores, onClose, onDone }: { line: any; stores: any[]; o
           </L>
         </div>
       </div>
+      <h4 className="font-semibold text-sm text-slate-800 mt-4 mb-2">Temperature check{line.temperature_category ? ` · ${line.temperature_category}` : ''}</h4>
+      <div className="grid grid-cols-3 gap-3">
+        <L label={`Actual °C${configured ? ' *' : ''}`}><input type="number" step="any" className={inp} value={t.actual} onChange={(e) => setT({ ...t, actual: e.target.value })} /></L>
+        <L label="Required minimum °C"><input type="number" step="any" className={inp} value={t.min} disabled={configured} onChange={(e) => setT({ ...t, min: e.target.value })} /></L>
+        <L label="Required maximum °C"><input type="number" step="any" className={inp} value={t.max} disabled={configured} onChange={(e) => setT({ ...t, max: e.target.value })} /></L>
+      </div>
+      <h4 className="font-semibold text-sm text-slate-800 mt-4 mb-2">Quality parameters (optional)</h4>
+      <ParamRows rows={rows} setRows={setRows} />
+      <div className="mt-3"><L label="Photograph / report"><input type="file" className={inp} onChange={(e) => setPhoto(e.target.files?.[0] || null)} /></L></div>
+      {failed && acc > 0 && <p className="text-sm font-semibold text-[var(--st-bad)] mt-2">{tempFail ? 'Temperature is outside the required range.' : 'A quality check failed.'} Only a manager or administrator can still accept this material.</p>}
       {rej > 0 && <p className="text-xs text-[var(--st-bad)] mt-2">{fmt(rej)} {line.unit} goes to the Rejected Material store. Return it from Store → Rejected (Return to vendor).</p>}
       <div className="flex justify-end gap-2 mt-4">
         <button className={btnSec} onClick={onClose}>Cancel</button>
