@@ -4,7 +4,7 @@ export const MFG_ONLY = true
 export const MFG_HOME = '/manufacturing/plant'
 
 const ALLOWED = [
-  '/manufacturing', '/approvals',
+  '/manufacturing', '/approvals', '/samples',
   '/products',
   '/masters/suppliers', '/masters/customers', '/masters/units', '/masters/hsn', '/masters/gst',
   '/masters/groups', '/masters/subgroups', '/masters/categories', '/masters/warehouse-racking',

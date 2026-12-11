@@ -33,6 +33,14 @@ const ALL_SECTIONS = [
     icon: 'fas fa-heartbeat',
     color: '#14A3A8',
   },
+  {
+    label: 'Sample & Quality Management',
+    icon: 'fas fa-flask',
+    children: [
+      { label: 'Sample Request', to: '/samples/new', icon: 'fas fa-plus-circle' },
+      { label: 'Sample Register', to: '/samples', icon: 'fas fa-list-alt' },
+    ],
+  },
   // plant departments, in the order work flows through the plant; each user sees only their department's screens
   {
     label: '1. Orders',
