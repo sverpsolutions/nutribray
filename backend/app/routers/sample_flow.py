@@ -31,6 +31,26 @@ async def _advance(db, user, r: dict, note: str):
 
 
 # ── customer feedback ─────────────────────────────────────────────────────────
+@router.get("/samples/{rid}/evaluation")
+async def evaluation(rid: int, db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
+    """Everything the printed Sample Evaluation / Feedback Form shows, one form per sample item. Blank = fill by hand."""
+    r = await _get(db, rid)
+    head = (await _rows(db, """SELECT r.request_no, r.request_date, r.purpose, r.requested_by, r.status, c.name AS customer, s.name AS supplier,
+        concat_ws(', ', s.address, s.city, s.state, s.pincode) AS supplier_address, u.username AS created_by
+        FROM smp_requests r LEFT JOIN customers c ON c.id = r.customer_id LEFT JOIN suppliers s ON s.id = r.supplier_id
+        LEFT JOIN users u ON u.id = r.created_by WHERE r.id = :i""", {"i": rid}))[0]
+    forms = []
+    for it in await _rows(db, """SELECT i.id, i.sample_name, i.qty, i.uom, i.cost, i.expected_spec, i.parameters, i.spec_revision, p.item_code
+                                 FROM smp_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.request_id = :i ORDER BY i.id""", {"i": rid}):
+        qc = (await _rows(db, "SELECT id, result, remarks, inspection_date FROM qc_inspections WHERE smp_item_id = :i ORDER BY id DESC LIMIT 1", {"i": it["id"]}) or [None])[0]
+        fb = (await _rows(db, "SELECT decision, feedback, feedback_date FROM smp_feedback WHERE item_id = :i ORDER BY id DESC LIMIT 1", {"i": it["id"]}) or [None])[0]
+        rows = await _rows(db, "SELECT parameter, unit, expected, min_val, max_val, actual, result FROM qc_results WHERE inspection_id = :i ORDER BY id",
+                           {"i": qc["id"]}) if qc else []
+        forms.append({**it, "qc_result": qc and qc["result"], "qc_remarks": qc and qc["remarks"], "qc_date": qc and qc["inspection_date"],
+                      "decision": fb and fb["decision"], "feedback": fb and fb["feedback"], "feedback_date": fb and fb["feedback_date"], "tests": rows})
+    return {**head, "forms": forms}
+
+
 @router.get("/samples/feedback")
 async def feedback_list(db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
     pending = await _rows(db, """SELECT i.id AS item_id, i.sample_name, i.qty, i.uom, r.id AS request_id, r.request_no, c.name AS customer,

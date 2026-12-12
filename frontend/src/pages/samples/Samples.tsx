@@ -4,7 +4,7 @@ import api from '../../api/axios';
 import Modal from '../../components/ui/Modal';
 import { ItemPicker, Stat, Table, btn, btnPri, btnSec, err, inp, printDoc } from '../manufacturing/mfgShared';
 import { PrForm } from './Requisitions';
-import { Pill } from './shared';
+import { Pill, printEvaluation } from './shared';
 
 // Sample & Quality Management, stage 1: Sample Request (the form) and Sample Register (list, approval, dispatch, history).
 const STATUS: Record<string, [string, string]> = {   // label, colour class
@@ -199,7 +199,7 @@ function Detail({ id, onClose, onChange, onEdit }: { id: number; onClose: () => 
     ['Sent to customer', day(r.dispatch_date)], ['Feedback due', r.feedback_due_date ? day(r.feedback_due_date) : `${r.feedback_days} day(s) after dispatch`]];
   return (
     <Modal open onClose={onClose} title={`${r.request_no}`} width="full">
-      <div className="flex items-center gap-2 mb-3"><Chip s={r.status} /><div className="flex-1" /><button className={btnSec} onClick={print}><i className="fas fa-print mr-1" />Print</button></div>
+      <div className="flex items-center gap-2 mb-3"><Chip s={r.status} /><div className="flex-1" /><button className={btnSec} onClick={() => printEvaluation(id)}><i className="fas fa-file-pdf mr-1" />Evaluation form</button><button className={btnSec} onClick={print}><i className="fas fa-print mr-1" />Print</button></div>
       <dl className="grid md:grid-cols-4 gap-3 mb-4 text-sm">
         {info.map(([k, v]) => <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="font-medium text-slate-800">{v || '—'}</dd></div>)}
       </dl>

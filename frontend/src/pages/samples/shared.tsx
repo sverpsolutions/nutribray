@@ -96,3 +96,60 @@ export function ParamRows({ rows, setRows }: { rows: Row[]; setRows: (r: Row[]) 
     </div>
   );
 }
+
+// ── Sample Evaluation / Feedback Form (one page per sample), laid out like the company's paper form ──
+const h = (v: any) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
+const DECISION: Record<string, string> = { APPROVED: 'Approved', REJECTED: 'Rejected', MODIFICATION_REQUIRED: 'Modification required' };
+
+export async function printEvaluation(requestId: number) {
+  const w = window.open('', '_blank', 'width=900,height=800');
+  if (!w) return err({ message: 'Allow pop-ups to print' });
+  w.document.write('<p style="font:14px sans-serif;margin:24px">Preparing form…</p>');
+  try {
+    const [{ data: d }, { data: c }] = await Promise.all([api.get(`/samples/${requestId}/evaluation`), api.get('/company/settings').catch(() => ({ data: {} }))]);
+    const co = c.legal_name || 'NUTRIBRAY HEALTH CARE PVT. LTD.';
+    const limits = (t: any) => (t.min_val !== null && t.max_val !== null ? `${t.min_val} – ${t.max_val}` : t.max_val !== null ? `≤ ${t.max_val}` : t.min_val !== null ? `≥ ${t.min_val}` : t.expected || '') + (t.unit && (t.min_val !== null || t.max_val !== null) ? ` ${t.unit}` : '');
+    const cell = (k: string, v: any) => `<td class="k">${h(k)}</td><td>${h(v)}</td>`;
+    const page = (f: any) => {
+      const tests = f.tests.length ? f.tests : Array.from({ length: 6 }, () => null);
+      const verdict = f.qc_result === 'PASS' ? 'Acceptable' : f.qc_result === 'FAIL' ? 'Unacceptable' : '';
+      const remarks = [f.qc_remarks, f.feedback && `Customer: ${f.feedback}`].filter(Boolean).join(' | ');
+      return `<section>
+        <div class="co">${h(co)}</div><h1>Sample Evaluation / Feedback Form</h1>
+        <p class="ref">Sample request ${h(d.request_no)} · ${h(f.sample_name)} (revision ${h(f.spec_revision)})${d.customer ? ` · Customer: ${h(d.customer)}` : ''}</p>
+        <table class="g">
+          <tr>${cell('Supplier Name & Address', [d.supplier, d.supplier_address].filter(Boolean).join(', '))}</tr>
+          <tr>${cell('Product Name / Code', [f.sample_name, f.item_code].filter(Boolean).join(' / '))}${cell('Unit Cost (Rs/Kg)', f.cost)}</tr>
+          <tr>${cell('Batch No.', '')}${cell('COA Available (Y/N)', '')}</tr>
+          <tr>${cell('Quantity Receipt', `${f.qty} ${f.uom}`)}${cell('Best Before', '')}</tr>
+          <tr>${cell('Date of Receipt', '')}${cell('Date of Request', day(d.request_date))}</tr>
+          <tr>${cell('Name of Project Initiator', d.requested_by || d.created_by)}</tr>
+          <tr>${cell('Intended Application of Product', d.purpose)}</tr>
+          <tr>${cell('Evaluation Started on', day(d.request_date))}${cell('Evaluation Closed on', f.decision ? day(f.feedback_date) : '')}</tr>
+        </table>
+        <p class="sec">Application / Analytical Testing Details:</p>
+        <table class="g"><tr><th>Testing Parameters</th><th>Controlled (Lab)</th><th>Testing Sample</th><th>Result</th></tr>
+          ${tests.map((t: any) => `<tr class="r"><td>${h(t?.parameter)}</td><td>${h(t && limits(t))}</td><td>${h(t?.actual)}</td><td>${h(t?.result === 'PASS' ? 'OK' : t?.result === 'FAIL' ? 'Not OK' : '')}</td></tr>`).join('')}
+        </table>
+        <p class="line"><b>Acceptable / Unacceptable:</b> <span class="u">${h(verdict)}</span></p>
+        <p class="line"><b>Additional Remarks (if any):</b></p><div class="box">${h(remarks)}</div>
+        <p class="line"><b>Approved / Rejected (Management):</b> <span class="u">${h(DECISION[f.decision] || '')}</span></p>
+        <table class="g"><tr><th>Date of Receiving</th><th>Batch No. Of Pilot</th><th>Batch No. Of FG</th><th>Observation</th><th>OK/Not OK</th><th>Remarks</th></tr>
+          <tr class="r"><td></td><td></td><td></td><td></td><td></td><td></td></tr></table>
+        <p class="sign">Checked: <span class="u"></span> Verified By: <span class="u"></span> Procurement: <span class="u"></span></p>
+        <p class="sign">Project Initiator: <span class="u"></span> Management Approval: <span class="u"></span></p>
+      </section>`;
+    };
+    w.document.open();
+    w.document.write(`<!doctype html><html><head><title>Sample Evaluation ${h(d.request_no)}</title><style>
+      body{font:13px 'Cambria',Georgia,serif;margin:0;color:#111}section{padding:34px 42px;page-break-after:always}section:last-child{page-break-after:auto}
+      .co{font-weight:700;font-size:14px;text-transform:uppercase}h1{font:700 19px Calibri,Arial,sans-serif;color:#365f91;text-transform:uppercase;margin:0 0 4px}
+      .ref{font:11px Arial,sans-serif;color:#555;margin:0 0 10px}table.g{width:100%;border-collapse:collapse;margin:8px 0}
+      table.g td,table.g th{border:1px solid #333;padding:5px 7px;text-align:left;vertical-align:top}table.g th{font-weight:400;background:#f3f3f3}
+      td.k{width:20%}tr.r td{height:22px}.sec{margin:14px 0 0}.line{margin:16px 0 4px}.box{border:1px solid #333;min-height:60px;padding:6px}
+      .u{display:inline-block;min-width:150px;border-bottom:1px solid #333;padding:0 4px}.sign{margin:22px 0 0}.sign .u{min-width:90px;margin-right:10px}
+      .bar{position:fixed;top:8px;right:12px}@media print{.bar{display:none}}</style></head><body>
+      <button class="bar" onclick="print()">Print / Save as PDF</button>${d.forms.map(page).join('')}</body></html>`);
+    w.document.close();
+  } catch (e) { w.close(); err(e); }
+}
