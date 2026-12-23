@@ -649,6 +649,56 @@ export default function POCreate() {
         </div>
       </div>
 
+      {/* Item search: results open downwards, over the grid */}
+      <div className="bg-white rounded-xl shadow-sm border border-slate-100 p-3">
+          <div className="relative">
+            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs">🔍</span>
+            <input
+              value={search_q}
+              onChange={e => on_search(e.target.value)}
+              onBlur={() => setTimeout(() => set_search_open(false), 180)}
+              onFocus={() => search_results.length && set_search_open(true)}
+              placeholder="Search item by name, code, barcode…"
+              className="w-full border border-slate-200 rounded-lg pl-7 pr-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+            />
+            {search_open && search_q.trim().length >= 2 && (
+              <div className="absolute z-50 left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-72 overflow-y-auto">
+                {search_loading ? (
+                  <div className="px-4 py-5 text-center text-slate-400 text-xs">
+                    <i className="fas fa-spinner fa-spin mr-2 text-blue-400"></i>
+                    Searching for "<b className="text-slate-600">{search_q}</b>"…
+                  </div>
+                ) : search_results.length === 0 ? (
+                  <div className="px-4 py-5 text-center text-slate-400 text-xs">
+                    <div className="text-2xl mb-1">🔍</div>
+                    No items found for "<b className="text-slate-600">{search_q}</b>"
+                    <div className="text-[10px] mt-1 text-slate-300">Try item code, barcode, or different keywords</div>
+                  </div>
+                ) : (
+                  search_results.map(p => (
+                    <button key={p.id} onMouseDown={() => add_item(p)}
+                      className="w-full text-left px-3 py-2.5 hover:bg-blue-50 flex justify-between items-center border-b border-slate-50 last:border-0 transition-colors">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-7 h-7 rounded-lg bg-blue-100 flex items-center justify-center shrink-0">
+                          <i className="fas fa-box text-blue-500 text-[10px]"></i>
+                        </div>
+                        <div>
+                          <div className="font-semibold text-slate-800 text-xs leading-tight">{p.name}</div>
+                          <div className="text-slate-400 text-[10px] font-mono">{p.item_code}{p.barcode ? ` · ${p.barcode}` : ''}</div>
+                        </div>
+                      </div>
+                      <div className="text-right text-[10px] text-slate-500 shrink-0 ml-2">
+                        <div className="font-bold text-slate-700">₹{p.mrp}</div>
+                        <div className="text-slate-400">{p.unit} · {p.gst_percent}% GST</div>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+      </div>
+
       {/* Items Grid */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-100 overflow-hidden">
         <div className="bg-gradient-to-r from-slate-800 to-slate-700 text-white px-4 py-2.5 flex justify-between items-center">
@@ -792,7 +842,7 @@ export default function POCreate() {
                 <tr>
                   <td colSpan={13} className="px-4 py-8 text-center text-slate-400">
                     <div className="text-3xl mb-2">📦</div>
-                    Search and add items using the search box below
+                    Search and add items using the search box above
                   </td>
                 </tr>
               )}
@@ -800,54 +850,8 @@ export default function POCreate() {
           </table>
         </div>
 
-        {/* Search bar */}
+        {/* Totals */}
         <div className="px-4 py-3 border-t border-slate-100 bg-slate-50 flex items-center gap-3">
-          <div className="relative flex-1 max-w-xs">
-            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs">🔍</span>
-            <input
-              value={search_q}
-              onChange={e => on_search(e.target.value)}
-              onBlur={() => setTimeout(() => set_search_open(false), 180)}
-              onFocus={() => search_results.length && set_search_open(true)}
-              placeholder="Search item by name, code, barcode…"
-              className="w-full border border-slate-200 rounded-lg pl-7 pr-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-400"
-            />
-            {search_open && search_q.trim().length >= 2 && (
-              <div className="absolute z-50 left-0 right-0 bottom-full mb-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-72 overflow-y-auto">
-                {search_loading ? (
-                  <div className="px-4 py-5 text-center text-slate-400 text-xs">
-                    <i className="fas fa-spinner fa-spin mr-2 text-blue-400"></i>
-                    Searching for "<b className="text-slate-600">{search_q}</b>"…
-                  </div>
-                ) : search_results.length === 0 ? (
-                  <div className="px-4 py-5 text-center text-slate-400 text-xs">
-                    <div className="text-2xl mb-1">🔍</div>
-                    No items found for "<b className="text-slate-600">{search_q}</b>"
-                    <div className="text-[10px] mt-1 text-slate-300">Try item code, barcode, or different keywords</div>
-                  </div>
-                ) : (
-                  search_results.map(p => (
-                    <button key={p.id} onMouseDown={() => add_item(p)}
-                      className="w-full text-left px-3 py-2.5 hover:bg-blue-50 flex justify-between items-center border-b border-slate-50 last:border-0 transition-colors">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-7 h-7 rounded-lg bg-blue-100 flex items-center justify-center shrink-0">
-                          <i className="fas fa-box text-blue-500 text-[10px]"></i>
-                        </div>
-                        <div>
-                          <div className="font-semibold text-slate-800 text-xs leading-tight">{p.name}</div>
-                          <div className="text-slate-400 text-[10px] font-mono">{p.item_code}{p.barcode ? ` · ${p.barcode}` : ''}</div>
-                        </div>
-                      </div>
-                      <div className="text-right text-[10px] text-slate-500 shrink-0 ml-2">
-                        <div className="font-bold text-slate-700">₹{p.mrp}</div>
-                        <div className="text-slate-400">{p.unit} · {p.gst_percent}% GST</div>
-                      </div>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
           <div className="text-xs text-slate-500">
             Total Ordered: <b className="text-blue-700">{fmt(rows.reduce((s,r)=>s+r.order_qty,0))}</b>
             &nbsp;|&nbsp;
