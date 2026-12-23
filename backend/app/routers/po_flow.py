@@ -163,6 +163,8 @@ async def submit_po(db, po_id: int, user):
         raise HTTPException(400, "Choose the Delivery Plant before submitting.")
     if not (await db.execute(text("SELECT 1 FROM po_items WHERE po_id = :i LIMIT 1"), {"i": po_id})).first():
         raise HTTPException(400, "Add at least one item.")
+    if (await db.execute(text("SELECT 1 FROM po_items WHERE po_id = :i AND COALESCE(NULLIF(order_qty, 0), qty, 0) <= 0 LIMIT 1"), {"i": po_id})).first():
+        raise HTTPException(400, "Enter the order quantity for every item before submitting.")
     level = (await levels_for(db, h["po_type"]))[0]
     await db.execute(text("""UPDATE po_headers SET status = 'pending_approval', approval_status = 'pending_approval', approval_level = :l,
         reject_reason = NULL, updated_at = NOW() WHERE id = :i OR parent_po_id = :i"""), {"l": level, "i": po_id})

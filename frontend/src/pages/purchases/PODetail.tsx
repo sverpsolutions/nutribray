@@ -299,9 +299,9 @@ export default function PODetail() {
                 <th className="px-4 py-2 text-left print:px-2 print:w-[45%]">Item</th>
                 <th className="px-3 py-2 text-center print:hidden">SOH</th>
                 <th className="px-3 py-2 text-center print:hidden">DOH</th>
-                <th className="px-3 py-2 text-center print:hidden">7d Sale</th>
-                <th className="px-3 py-2 text-center print:hidden">30d Sale</th>
-                <th className="px-3 py-2 text-center print:hidden">Avg/Day</th>
+                <th className="px-3 py-2 text-center print:hidden">7d Used</th>
+                <th className="px-3 py-2 text-center print:hidden">30d Used</th>
+                <th className="px-3 py-2 text-center print:hidden">Used/Day</th>
                 <th className="px-3 py-2 text-center print:hidden">Suggested</th>
                 <th className="px-3 py-2 text-center font-bold print:px-2">Ordered</th>
                 <th className="px-3 py-2 text-center print:px-2">GST%</th>

@@ -21,6 +21,13 @@ class po_item_in(BaseModel):
     avg_daily_sale: Decimal = Decimal("0")
     suggested_qty: Decimal = Decimal("0")
 
+    @field_validator("order_qty")
+    @classmethod
+    def _qty_needed(cls, v):
+        if v <= 0:
+            raise ValueError("Order quantity must be more than zero.")
+        return v
+
 
 class po_item_out(BaseModel):
     id: int

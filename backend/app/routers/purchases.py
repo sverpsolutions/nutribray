@@ -147,6 +147,18 @@ async def get_next_po_no(db: AsyncSession = Depends(get_db), _=Depends(get_curre
     return {"po_no": await _next_po_no(db)}
 
 
+# Used in production / printing, dispatched, or sent out on a stock transfer. Reversed entries are left out.
+USAGE_SQL = """
+SELECT COALESCE(SUM(qty) FILTER (WHERE at >= NOW() - INTERVAL '7 days'), 0), COALESCE(SUM(qty), 0) FROM (
+    SELECT t.qty, t.posted_at AS at FROM mfg_stock_txns t
+     WHERE t.product_id = :pid AND t.txn_type IN ('CONSUME', 'PRINT_CONVERT', 'PRINT_LOSS', 'DISPATCH')
+       AND NOT EXISTS (SELECT 1 FROM mfg_stock_txns r WHERE r.reversal_of = t.id)
+    UNION ALL
+    SELECT -l.qty, l.created_at FROM stock_ledger l WHERE l.product_id = :pid AND l.txn_type = 'transfer_out'
+) x WHERE at >= NOW() - INTERVAL '30 days'
+"""
+
+
 @router.get("/intelligence/item/{product_id}", response_model=item_intel_out)
 async def get_item_intelligence(
     product_id: int,
@@ -155,9 +167,11 @@ async def get_item_intelligence(
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
-    # SOH — total stock across all outlets
+    # SOH — all outlets plus the usable plant stores
     soh_q = await db.execute(
-        text("SELECT COALESCE(SUM(stock_qty),0) FROM outlet_stock WHERE product_id = :pid"),
+        text("""SELECT COALESCE((SELECT SUM(stock_qty) FROM outlet_stock WHERE product_id = :pid), 0)
+                     + COALESCE((SELECT SUM(s.qty) FROM mfg_stock s JOIN mfg_stores st ON st.id = s.store_id
+                                 WHERE s.product_id = :pid AND st.usable), 0)"""),
         {"pid": product_id}
     )
     soh = Decimal(str(soh_q.scalar() or 0))
@@ -171,26 +185,11 @@ async def get_item_intelligence(
         )
         outlet_stock = Decimal(str(os_q.scalar() or 0))
 
-    # 7-day sales
-    d7 = await db.execute(
-        text("""SELECT COALESCE(SUM(i.qty),0) FROM unit_wise_invoice_items i
-                JOIN unit_wise_invoices inv ON inv.id=i.invoice_id
-                WHERE i.product_id=:pid AND inv.invoice_datetime >= :dt"""),
-        {"pid": product_id, "dt": datetime.now() - timedelta(days=7)}
-    )
-    sale_7d = Decimal(str(d7.scalar() or 0))
-
-    # 30-day sales
-    d30 = await db.execute(
-        text("""SELECT COALESCE(SUM(i.qty),0) FROM unit_wise_invoice_items i
-                JOIN unit_wise_invoices inv ON inv.id=i.invoice_id
-                WHERE i.product_id=:pid AND inv.invoice_datetime >= :dt"""),
-        {"pid": product_id, "dt": datetime.now() - timedelta(days=30)}
-    )
-    sale_30d = Decimal(str(d30.scalar() or 0))
-
+    # Material used, not sales (kept in the sale_7d / sale_30d / avg_daily_sale fields)
+    u = (await db.execute(text(USAGE_SQL), {"pid": product_id})).first()
+    sale_7d, sale_30d = Decimal(str(u[0])), Decimal(str(u[1]))
     avg_daily = sale_30d / 30 if sale_30d > 0 else Decimal("0")
-    doh = float(outlet_stock / avg_daily) if avg_daily > 0 and outlet_stock > 0 else None
+    doh = float(soh / avg_daily) if avg_daily > 0 and soh > 0 else None
 
     # Suggested qty = (avg_daily × lead_days) - soh, min 0
     suggested = max(Decimal("0"), (avg_daily * lead_days) - soh)

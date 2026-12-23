@@ -73,7 +73,6 @@ export default function POCreate() {
 
   // Grid
   const [rows, set_rows]           = useState<grid_row[]>([])
-  const [inc_outlet_stock, set_inc_outlet_stock] = useState(false)
 
   // Terms
   const [fixed_terms, set_fixed_terms]   = useState<fixed_term[]>([])
@@ -88,8 +87,6 @@ export default function POCreate() {
   const search_list  = useRef<HTMLDivElement>(null)
   const search_timer = useRef<ReturnType<typeof setTimeout>>()
 
-  // DOH popup
-  const [doh_popup, set_doh_popup]       = useState<{ name: string; rows: any[] } | null>(null)
 
   // Saving
   const [saving, set_saving]             = useState(false)
@@ -271,19 +268,10 @@ export default function POCreate() {
   // ── Computed values ───────────────────────────────────────────────────────
   function suggested_qty(row: grid_row) {
     const avg = row.intel.avg_daily_sale
-    const stock = row.intel.soh + (inc_outlet_stock ? row.intel.outlet_stock : 0)
-    return Math.max(0, avg * lead_days - stock)
+    return Math.max(0, avg * lead_days - row.intel.soh)
   }
 
   const grand_total = rows.reduce((s, r) => s + r.order_qty * r.rate, 0)
-
-  // ── DOH popup ─────────────────────────────────────────────────────────────
-  async function show_doh(product_id: number, name: string) {
-    try {
-      const res = await purchases_api.get_doh_popup(product_id)
-      set_doh_popup({ name, rows: res.data.rows })
-    } catch {}
-  }
 
   // ── Submit ────────────────────────────────────────────────────────────────
   async function submit(status: string) {
@@ -292,6 +280,8 @@ export default function POCreate() {
     if (po_type !== 'REGULAR' && !String(trial.purpose || '').trim()) { set_error('Enter the purpose of the sample / trial'); return }
     if (is_multi_outlet && selected_outlets.length === 0) { set_error('Select at least one outlet for distribution'); return }
     if (!rows.length) { set_error('Add at least one item'); return }
+    const empty = rows.find(r => !(r.order_qty > 0))
+    if (empty) { set_error(`Enter the order quantity for ${empty.name}`); return }
 
     set_saving(true)
     set_error('')
@@ -472,7 +462,7 @@ export default function POCreate() {
             <span className="text-sm font-bold text-slate-700 tracking-wide">Order Details</span>
           </div>
 
-          {/* Row 1: PO No | Date | Supplier | Outlet */}
+          {/* Row 1: PO No | Date | Supplier */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3 mb-3">
             {/* PO Number */}
             <div className="md:col-span-2">
@@ -493,7 +483,7 @@ export default function POCreate() {
               </div>
             </div>
             {/* Supplier */}
-            <div className="md:col-span-4">
+            <div className="md:col-span-8">
               <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
                 Supplier <span className="text-red-400">*</span>
               </label>
@@ -506,52 +496,6 @@ export default function POCreate() {
                 </select>
                 <i className="fas fa-chevron-down text-slate-300 text-[10px] shrink-0"></i>
               </div>
-            </div>
-            {/* Delivery / Multi-Outlet Mode */}
-            <div className="md:col-span-4">
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                  Delivery Outlet (optional)
-                </label>
-                {!is_edit && (
-                  <label className="flex items-center gap-1.5 text-[10px] font-bold text-indigo-500 cursor-pointer hover:text-indigo-600 transition-colors">
-                    <input type="checkbox" className="rounded text-indigo-500 focus:ring-indigo-400"
-                      checked={is_multi_outlet} onChange={e => {
-                        set_is_multi_outlet(e.target.checked)
-                        if (e.target.checked) set_outlet_id('')
-                      }} />
-                    Multi-Outlet Distribution
-                  </label>
-                )}
-              </div>
-              
-              {!is_multi_outlet ? (
-                <div className="flex items-center gap-2 border border-slate-200 rounded-xl px-3 py-2 hover:border-blue-300 transition-colors focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
-                  <i className="fas fa-store text-emerald-400 text-xs shrink-0"></i>
-                  <select value={outlet_id} onChange={e => set_outlet_id(e.target.value)}
-                    className="bg-transparent text-sm text-slate-700 w-full outline-none appearance-none cursor-pointer">
-                    <option value="">— Select Outlet —</option>
-                    {outlets.map(o => <option key={o.id} value={o.id}>{o.outlet_name}{o.city ? ` — ${o.city}` : ''}</option>)}
-                  </select>
-                  <i className="fas fa-chevron-down text-slate-300 text-[10px] shrink-0"></i>
-                </div>
-              ) : (
-                <div className="border border-indigo-200 bg-indigo-50/30 rounded-xl p-2 max-h-24 overflow-y-auto">
-                  <div className="flex flex-wrap gap-1.5">
-                    {outlets.map(o => (
-                      <label key={o.id} className="flex items-center gap-1 text-[11px] bg-white border border-slate-200 px-2 py-1 rounded cursor-pointer hover:bg-slate-50 transition-colors">
-                        <input type="checkbox" checked={selected_outlets.includes(o.id)}
-                          onChange={e => {
-                            if (e.target.checked) set_selected_outlets(p => [...p, o.id])
-                            else set_selected_outlets(p => p.filter(id => id !== o.id))
-                          }}
-                          className="rounded text-indigo-500 w-3 h-3" />
-                        <span className={selected_outlets.includes(o.id) ? 'font-bold text-indigo-700' : 'text-slate-600'}>{o.outlet_name}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
 
@@ -725,12 +669,6 @@ export default function POCreate() {
             <span>📦</span> Items Grid
             <span className="bg-white/20 text-xs px-2 py-0.5 rounded-full">{rows.length} items</span>
           </div>
-          <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-            <input type="checkbox" checked={inc_outlet_stock}
-              onChange={e => set_inc_outlet_stock(e.target.checked)}
-              className="rounded" />
-            Include Outlet Stock in Suggestions
-          </label>
         </div>
 
         <div className="overflow-x-auto" style={{ maxHeight: '55vh' }}>
@@ -739,10 +677,10 @@ export default function POCreate() {
               <tr>
                 <th className="px-3 py-2 text-left font-semibold text-slate-600 min-w-[180px]">Item</th>
                 <th className="px-2 py-2 text-center font-semibold text-blue-700 min-w-[70px]" title="Stock On Hand">SOH</th>
-                <th className="px-2 py-2 text-center font-semibold min-w-[80px]" title="Days On Hand — click for breakdown">DOH ℹ</th>
-                <th className="px-2 py-2 text-center font-semibold text-slate-500 min-w-[60px]">7d Sale</th>
-                <th className="px-2 py-2 text-center font-semibold text-slate-500 min-w-[60px]">30d Sale</th>
-                <th className="px-2 py-2 text-center font-semibold text-cyan-700 bg-cyan-50 min-w-[65px]">Avg/Day</th>
+                <th className="px-2 py-2 text-center font-semibold min-w-[80px]" title="Days of stock left at the current usage">DOH</th>
+                <th className="px-2 py-2 text-center font-semibold text-slate-500 min-w-[60px]">7d Used</th>
+                <th className="px-2 py-2 text-center font-semibold text-slate-500 min-w-[60px]">30d Used</th>
+                <th className="px-2 py-2 text-center font-semibold text-cyan-700 bg-cyan-50 min-w-[65px]">Used/Day</th>
                 <th className="px-2 py-2 text-center font-semibold text-amber-700 bg-amber-50 min-w-[75px]">Suggested</th>
                 {is_multi_outlet ? selected_outlets.map(oid => {
                   const outl = outlets.find(o => o.id === oid)
@@ -777,9 +715,7 @@ export default function POCreate() {
                     </td>
                     <td className="px-2 py-2 text-center">
                       <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] cursor-pointer ${doh_class(row.intel.doh)}`}
-                        onClick={() => show_doh(row.product_id, row.name)}
-                        title="Click for outlet breakdown"
+                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] ${doh_class(row.intel.doh)}`}
                       >
                         {row.intel.doh !== null ? `${row.intel.doh.toFixed(1)}d` : 'N/A'}
                       </span>
@@ -902,51 +838,6 @@ export default function POCreate() {
         </div>
       </div>
 
-      {/* DOH Modal */}
-      {doh_popup && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg">
-            <div className="bg-gradient-to-r from-slate-800 to-slate-700 text-white px-5 py-3 rounded-t-2xl flex justify-between">
-              <div>
-                <div className="font-bold">📦 DOH Breakdown</div>
-                <div className="text-xs text-slate-300">{doh_popup.name}</div>
-              </div>
-              <button onClick={() => set_doh_popup(null)} className="text-white/70 hover:text-white text-xl">×</button>
-            </div>
-            <div className="p-4">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50">
-                  <tr>
-                    <th className="px-3 py-2 text-left">Outlet</th>
-                    <th className="px-3 py-2 text-center">Stock</th>
-                    <th className="px-3 py-2 text-center">Avg Sale/Day</th>
-                    <th className="px-3 py-2 text-center">DOH</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {doh_popup.rows.map((r, i) => (
-                    <tr key={i} className="hover:bg-slate-50">
-                      <td className="px-3 py-2 font-medium">{r.outlet_name}</td>
-                      <td className="px-3 py-2 text-center">{fmt(r.current_qty, 1)}</td>
-                      <td className="px-3 py-2 text-center">{fmt(r.avg_sale, 2)}</td>
-                      <td className="px-3 py-2 text-center">
-                        <span className={`px-2 py-0.5 rounded-full ${doh_class(r.doh)}`}>
-                          {r.doh !== null ? `${r.doh.toFixed(1)}d` : 'N/A'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div className="mt-3 flex gap-3 text-[10px] text-slate-500">
-                <span className="bg-red-100 text-red-700 px-2 py-0.5 rounded-full font-bold">&lt;3d Critical</span>
-                <span className="bg-orange-100 text-orange-700 px-2 py-0.5 rounded-full font-bold">3–7d Low</span>
-                <span className="bg-green-100 text-green-700 px-2 py-0.5 rounded-full font-bold">&gt;7d OK</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
