@@ -7,7 +7,6 @@ import base64
 import io
 import os
 import uuid
-from datetime import datetime
 from decimal import Decimal
 
 import httpx
@@ -15,6 +14,8 @@ from fpdf import FPDF
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from sqlalchemy import text
+
+from app.services.store_shifts import now_ist
 
 from app.services import po_email_service as pe
 
@@ -72,7 +73,7 @@ def build_xlsx(co: str, secs: list[dict]) -> bytes:
         ws["A1"].font = Font(bold=True, size=14)
         ws["A2"] = s["title"]
         ws["A2"].font = Font(bold=True, size=12)
-        ws["A3"] = "Generated " + datetime.now().strftime("%d-%m-%Y %H:%M")
+        ws["A3"] = "Generated " + now_ist().strftime("%d-%m-%Y %H:%M")
         r = 5
         for k, v in s["meta"]:
             ws.cell(row=r, column=1, value=k).font = Font(bold=True)
@@ -108,7 +109,7 @@ def build_pdf(co: str, secs: list[dict]) -> bytes:
         pdf.set_font("Helvetica", "B", 11)
         pdf.cell(0, 7, pe._t(s["title"]), ln=1)
         pdf.set_font("Helvetica", "", 9)
-        pdf.cell(0, 5, "Generated " + datetime.now().strftime("%d-%m-%Y %H:%M"), ln=1)
+        pdf.cell(0, 5, "Generated " + now_ist().strftime("%d-%m-%Y %H:%M"), ln=1)
         pdf.ln(1)
         for k, v in s["meta"]:
             pdf.set_font("Helvetica", "B", 9)

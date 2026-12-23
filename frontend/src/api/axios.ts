@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { useAuthStore } from '../store/authStore'
+import { toIST } from './ist'
 
 const apiBase = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL.replace(/\/+$/, '')}/api/v1` : '/api/v1'
 
@@ -7,6 +8,7 @@ const api = axios.create({
   baseURL: apiBase,
   headers: { 'Content-Type': 'application/json' },
   withCredentials: true,
+  transformResponse: [toIST, ...[axios.defaults.transformResponse ?? []].flat()],   // server times are UTC -> IST
 })
 
 api.interceptors.request.use((config) => {

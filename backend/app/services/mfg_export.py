@@ -1,7 +1,6 @@
 """Generic Excel export for the manufacturing report screens: company logo + name + address heading, title, details, then the table."""
 import io
 import os
-from datetime import datetime
 
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XlImage
@@ -9,6 +8,8 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import text
+
+from app.services.store_shifts import now_ist
 
 _FALLBACK = os.path.join(os.path.dirname(__file__), "..", "static_logo.png")
 
@@ -59,7 +60,7 @@ def build(head: dict, title: str, meta: list, cols: list[str], rows: list[list])
     ws["C1"], ws["C1"].font = head["name"], Font(bold=True, size=16)
     ws["C2"], ws["C2"].font = head["address"], Font(size=10, color="555555")
     ws["C3"], ws["C3"].font = title, Font(bold=True, size=13)
-    ws["C4"], ws["C4"].font = "Generated " + datetime.now().strftime("%d-%m-%Y %H:%M"), Font(size=9, color="777777")
+    ws["C4"], ws["C4"].font = "Generated " + now_ist().strftime("%d-%m-%Y %H:%M"), Font(size=9, color="777777")
     r = 6
     for k, v in meta:
         ws.cell(row=r, column=1, value=k).font = Font(bold=True)

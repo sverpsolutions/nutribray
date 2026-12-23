@@ -105,7 +105,7 @@ async def customer_ledger(customer_id: Optional[int] = None, from_date: Optional
         ORDER BY c.name, so.id""", {"c": customer_id, "fd": from_date, "td": to_date})
     ids = [o["id"] for o in orders]
     damages = await _rows(db, """SELECT o.sales_order_id, d.damage_no, d.stage, d.department, d.reason, d.base_qty AS qty, d.status, d.batch_no, o.order_no,
-        TO_CHAR(d.created_at, 'DD Mon YYYY HH24:MI') AS recorded, d.remarks FROM mfg_damages d JOIN mfg_orders o ON o.id = d.mfg_order_id
+        TO_CHAR(d.created_at + INTERVAL '5 hours 30 minutes', 'DD Mon YYYY HH24:MI') AS recorded, d.remarks FROM mfg_damages d JOIN mfg_orders o ON o.id = d.mfg_order_id
         WHERE o.sales_order_id = ANY(:i) ORDER BY d.id""", {"i": ids})
     disp = await _rows(db, """SELECT d.sales_order_id, d.dispatch_no, d.dispatch_date, d.qty, d.invoice_no, d.challan_no, d.eway_bill, d.vehicle_no, d.transporter, d.ack_status
         FROM mfg_dispatches d WHERE d.sales_order_id = ANY(:i) ORDER BY d.id""", {"i": ids})

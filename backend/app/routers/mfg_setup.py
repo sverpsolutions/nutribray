@@ -463,7 +463,7 @@ async def ledger(store_id: Optional[int] = None, product_id: Optional[int] = Non
                  to_date: Optional[date] = None, search: str = "", db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     sc = await _scope(db, user)
     _one(sc, store_id)
-    return await _rows(db, """SELECT t.id, t.doc_no, t.txn_type, TO_CHAR(t.posted_at, 'DD Mon YYYY HH24:MI') AS posted,
+    return await _rows(db, """SELECT t.id, t.doc_no, t.txn_type, TO_CHAR(t.posted_at + INTERVAL '5 hours 30 minutes', 'DD Mon YYYY HH24:MI') AS posted,
         p.item_code, p.name AS item, UPPER(COALESCE(p.unit, 'PCS')) AS unit, t.batch_no, b.name AS brand,
         fs.name AS from_store, ts.name AS to_store, t.qty, t.unit_entered, t.qty_entered, t.ref_no, t.remarks, u.name AS posted_by,
         t.reversal_of, (SELECT r.doc_no FROM mfg_stock_txns r WHERE r.reversal_of = t.id) AS reversed_by
@@ -506,7 +506,7 @@ async def item_ledger(product_id: int, store_id: Optional[int] = None, from_date
     if not it:
         raise HTTPException(404, "Item not found")
     rows = await _rows(db, f"""SELECT t.id, t.doc_no, t.txn_type, CAST(t.posted_at AS date) AS d,
-        TO_CHAR(t.posted_at, 'DD Mon YYYY HH24:MI') AS posted, t.batch_no, b.name AS brand, fs.name AS from_store,
+        TO_CHAR(t.posted_at + INTERVAL '5 hours 30 minutes', 'DD Mon YYYY HH24:MI') AS posted, t.batch_no, b.name AS brand, fs.name AS from_store,
         ts.name AS to_store, t.ref_no, t.remarks, u.name AS posted_by, {_DELTA} AS delta,
         mo.order_no, mp.name AS making, so.so_no, c.name AS customer
         FROM mfg_stock_txns t LEFT JOIN mfg_brands b ON b.id = t.brand_id LEFT JOIN mfg_stores fs ON fs.id = t.from_store_id
@@ -631,7 +631,7 @@ class transfer_in(BaseModel):
 async def list_transfers(status: Optional[str] = None, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     sc = await _scope(db, user)
     heads = await _rows(db, """SELECT t.*, COALESCE(fs.name, 'Warehouse: ' || wo.outlet_name) AS from_store, ts.name AS to_store, ru.name AS requested_by_name, au.name AS approved_by_name,
-        TO_CHAR(t.requested_at, 'DD Mon YYYY HH24:MI') AS requested
+        TO_CHAR(t.requested_at + INTERVAL '5 hours 30 minutes', 'DD Mon YYYY HH24:MI') AS requested
         FROM mfg_transfers t LEFT JOIN mfg_stores fs ON fs.id = t.from_store_id LEFT JOIN outlets wo ON wo.id = t.from_outlet_id
         JOIN mfg_stores ts ON ts.id = t.to_store_id
         LEFT JOIN users ru ON ru.id = t.requested_by LEFT JOIN users au ON au.id = t.approved_by
