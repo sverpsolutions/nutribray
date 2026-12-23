@@ -84,6 +84,8 @@ export default function POCreate() {
   const [search_results, set_search_results] = useState<any[]>([])
   const [search_open, set_search_open]   = useState(false)
   const [search_loading, set_search_loading] = useState(false)
+  const [search_at, set_search_at]     = useState(0)   // highlighted result
+  const search_list  = useRef<HTMLDivElement>(null)
   const search_timer = useRef<ReturnType<typeof setTimeout>>()
 
   // DOH popup
@@ -177,6 +179,7 @@ export default function POCreate() {
   // ── Item search ───────────────────────────────────────────────────────────
   function on_search(q: string) {
     set_search_q(q)
+    set_search_at(0)
     clearTimeout(search_timer.current)
     if (q.trim().length < 2) { set_search_open(false); set_search_results([]); return }
     set_search_loading(true)
@@ -191,6 +194,21 @@ export default function POCreate() {
         set_search_loading(false)
       }
     }, 200)
+  }
+
+  function on_search_key(e: React.KeyboardEvent) {
+    if (e.key === 'Escape') { set_search_open(false); return }
+    if (!search_open || search_loading || !search_results.length) return
+    const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
+    if (step) {
+      e.preventDefault()   // keep the text cursor where it is
+      const next = (search_at + step + search_results.length) % search_results.length
+      set_search_at(next)
+      search_list.current?.children[next]?.scrollIntoView({ block: 'nearest' })
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      add_item(search_results[search_at])
+    }
   }
 
   async function add_item(p: any) {
@@ -656,13 +674,14 @@ export default function POCreate() {
             <input
               value={search_q}
               onChange={e => on_search(e.target.value)}
+              onKeyDown={on_search_key}
               onBlur={() => setTimeout(() => set_search_open(false), 180)}
               onFocus={() => search_results.length && set_search_open(true)}
               placeholder="Search item by name, code, barcode…"
               className="w-full border border-slate-200 rounded-lg pl-7 pr-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
             />
             {search_open && search_q.trim().length >= 2 && (
-              <div className="absolute z-50 left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-72 overflow-y-auto">
+              <div ref={search_list} className="absolute z-50 left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-72 overflow-y-auto">
                 {search_loading ? (
                   <div className="px-4 py-5 text-center text-slate-400 text-xs">
                     <i className="fas fa-spinner fa-spin mr-2 text-blue-400"></i>
@@ -675,9 +694,9 @@ export default function POCreate() {
                     <div className="text-[10px] mt-1 text-slate-300">Try item code, barcode, or different keywords</div>
                   </div>
                 ) : (
-                  search_results.map(p => (
-                    <button key={p.id} onMouseDown={() => add_item(p)}
-                      className="w-full text-left px-3 py-2.5 hover:bg-blue-50 flex justify-between items-center border-b border-slate-50 last:border-0 transition-colors">
+                  search_results.map((p, i) => (
+                    <button key={p.id} onMouseDown={() => add_item(p)} onMouseMove={() => set_search_at(i)}
+                      className={`${i === search_at ? 'bg-blue-100' : ''} w-full text-left px-3 py-2.5 flex justify-between items-center border-b border-slate-50 last:border-0 transition-colors`}>
                       <div className="flex items-center gap-2.5">
                         <div className="w-7 h-7 rounded-lg bg-blue-100 flex items-center justify-center shrink-0">
                           <i className="fas fa-box text-blue-500 text-[10px]"></i>
