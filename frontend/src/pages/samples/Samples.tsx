@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import api from '../../api/axios';
 import Modal from '../../components/ui/Modal';
@@ -27,6 +28,8 @@ export default function Samples({ create = false }: { create?: boolean }) {
   const [f, setF] = useState({ status: '', search: '', date_from: '', date_to: '' });
   const [form, setForm] = useState<any>(create ? {} : null);   // {} = new, a request = edit
   const [open, setOpen] = useState<number | null>(null);
+  const [params] = useSearchParams();   // global search opens a request directly
+  useEffect(() => { if (params.get('open')) setOpen(Number(params.get('open'))); }, [params]);
   const load = () => api.get('/samples', { params: { ...f, date_from: f.date_from || undefined, date_to: f.date_to || undefined } })
     .then((r) => setData(r.data)).catch(err);
   useEffect(() => { load(); }, [f]); // eslint-disable-line react-hooks/exhaustive-deps

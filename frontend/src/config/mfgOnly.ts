@@ -10,7 +10,7 @@ const ALLOWED = [
   '/masters/groups', '/masters/subgroups', '/masters/categories', '/masters/warehouse-racking',
   '/purchases', '/imports',
   '/inventory/status', '/inventory/batches', '/inventory/expiry-dashboard',
-  '/settings/company', '/settings/users', '/settings/theme', '/help',
+  '/settings/company', '/settings/users', '/settings/plants', '/settings/theme', '/help',
 ]
 
 export function isAllowed(path: string): boolean {

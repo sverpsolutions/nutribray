@@ -17,6 +17,7 @@ from app.routers.mfg_setup import ADMIN, _rows
 from app.routers.purchases import _log_audit, _next_po_no
 from app.routers.sample_flow import settings
 from app.routers.samples import _get as sample_get, _status as sample_status, save_upload
+from app.routers import po_flow
 from app.services import mfg_stock_service as stk
 from app.services.auth_service import write_audit
 
@@ -263,8 +264,12 @@ async def decide(pid: int, b: decision_in, db: AsyncSession = Depends(get_db), u
     return {"status": status}
 
 
+class po_plant_in(BaseModel):
+    plant_id: int
+
+
 @router.post("/purchases/po/from-pr/{pid}")
-async def to_po(pid: int, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
+async def to_po(pid: int, b: po_plant_in, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     h = await _pr(db, pid, lock=True)
     if h["status"] != "APPROVED":
         raise HTTPException(400, "Only an approved requisition can become a purchase order.")
@@ -298,6 +303,8 @@ async def to_po(pid: int, db: AsyncSession = Depends(get_db), user=Depends(get_c
         await db.execute(text("UPDATE po_items SET pr_item_id = :p, spec_snapshot = :s, spec_revision = :r WHERE id = :i"),
                          {"p": i["id"], "s": i["spec"], "r": i["spec_revision"], "i": li.id})
     await db.execute(text("UPDATE po_headers SET pr_id = :p WHERE id = :i"), {"p": pid, "i": po.id})
+    await po_flow.set_plant(db, po.id, b.plant_id)
+    await po_flow.history(db, {"id": po.id, "po_no": po.po_no, "revision_no": 0}, "SUBMITTED", user)
     await db.execute(text("UPDATE pr_headers SET status = 'CONVERTED', po_id = :po, updated_at = NOW() WHERE id = :i"), {"po": po.id, "i": pid})
     await _log_audit(db, po.id, "PO Created", f"From requisition {h['pr_no']}", new_status="pending_approval", user_id=user.user_id)
     await _log(db, user, h, 0, "Purchase order", "CONVERTED", po.po_no)

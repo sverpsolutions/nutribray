@@ -399,14 +399,27 @@ async def list_pos(
     return {"data": result, "total": total, "page": page, "per_page": per_page}
 
 
-async def _po_status(db, user, requested: str) -> str:
-    """draft | pending_approval | approved; "approved" only for users with the Purchase Order approve permission."""
-    if requested == "draft":
-        return "draft"
-    if requested == "approved":
-        if user.role in ("admin", "superadmin") or "purchase_order.approve" in await access.effective_permissions(db, user.user_id, user.role, None):
-            return "approved"
-    return "pending_approval"
+def _po_status(requested: str) -> str:
+    """A new PO is a draft or goes to approval; nothing is ever created already approved."""
+    return "draft" if requested == "draft" else "pending_approval"
+
+
+async def _po_extras(db, h, body, user):
+    """Delivery plant, PO type and sample / pilot details; submits for approval when the PO is not a draft."""
+    from app.routers import po_flow
+    if body.status != "draft" and not body.plant_id:
+        raise HTTPException(400, "Choose the Delivery Plant.")
+    await db.flush()
+    await db.execute(text("UPDATE po_headers SET po_type = :t WHERE id = :i OR parent_po_id = :i"), {"t": body.po_type, "i": h.id})
+    for pid in [h.id] + (await db.execute(select(po_header.id).where(po_header.parent_po_id == h.id))).scalars().all():
+        if body.plant_id:
+            await po_flow.set_plant(db, pid, body.plant_id)
+    await po_flow.save_trial(db, h.id, body.po_type, po_flow.trial_in(**body.trial) if body.trial else None)
+    if body.status != "draft":
+        level = (await po_flow.levels_for(db, body.po_type))[0]
+        await db.execute(text("UPDATE po_headers SET approval_level = :l WHERE id = :i OR parent_po_id = :i"),
+                         {"l": level, "i": h.id})
+        await po_flow.history(db, {"id": h.id, "po_no": h.po_no, "revision_no": 0}, "SUBMITTED", user)
 
 
 @router.post("/po")
@@ -415,7 +428,7 @@ async def create_po(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
-    body.status = await _po_status(db, user, body.status)
+    body.status = _po_status(body.status)
     access.check_outlet(body.outlet_id)
     await access.check_products(db, [it.product_id for it in body.items])
     po_no = body.po_no or await _next_po_no(db)
@@ -467,6 +480,8 @@ async def create_po(
                     description=t.description, sequence_no=i + 1, created_by=user.user_id
                 ))
 
+        await _po_extras(db, h, body, user)
+
         await _log_audit(db, h.id, "PO Created",
                          f"PO created with {len(body.items)} items.",
                          new_status=h.approval_status, user_id=user.user_id)
@@ -475,11 +490,9 @@ async def create_po(
                           description=f"PO {h.po_no} created for {h.total_amount}",
                           user_id=user.user_id, user_name=user.username)
         await db.commit()
-        email = None
-        if h.approval_status == "approved":       # Save & Approve
-            from app.routers.purchase_controls import on_po_approved
-            email = await on_po_approved(db, h.id, user.user_id)
-        return {"success": True, "po_id": h.id, "po_no": h.po_no, "email": email}
+        return {"success": True, "po_id": h.id, "po_no": h.po_no, "email": None}
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -493,7 +506,7 @@ async def create_multi_po(
     user=Depends(get_current_user),
 ):
     await access.check_products(db, [it.product_id for it in body.items])
-    body.status = await _po_status(db, user, body.status)
+    body.status = _po_status(body.status)
     for it in body.items:
         for oid in (it.distributions or {}):
             access.check_outlet(int(oid))
@@ -596,17 +609,39 @@ async def create_multi_po(
 
             ch.total_amount = child_total_amount
 
+        await _po_extras(db, h, body, user)
         await _log_audit(db, h.id, "Multi PO Created", f"Master PO distributed to {len(outlet_ids)} outlets.", new_status=h.approval_status, user_id=user.user_id)
         await write_audit(db=db, module="purchases", action="create_multi_po", record_id=h.id, record_no=h.po_no, description=f"Multi PO created", user_id=user.user_id, user_name=user.username)
         await db.commit()
         return {"success": True, "po_id": h.id, "po_no": h.po_no}
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=400, detail=f"BACKEND ERROR: {str(e)}")
 
 
-@router.get("/po/guest/{po_id}")
+async def _shared_po(db, token: str) -> int:
+    pid = (await db.execute(text("""SELECT l.po_id FROM po_share_links l JOIN po_headers h ON h.id = l.po_id WHERE l.token = :t
+        AND l.revoked_at IS NULL AND l.expires_at > NOW() AND h.approval_status = 'approved'"""), {"t": token})).scalar()
+    if not pid:
+        raise HTTPException(404, "This link has expired or was withdrawn. Please ask us for a new one.")
+    return pid
+
+
+@router.get("/po/guest/{token}")
+async def get_guest_po(token: str, db: AsyncSession = Depends(get_db)):
+    """The vendor's view of one approved PO: no approval remarks, history or stock figures."""
+    d = await get_po(await _shared_po(db, token), db)
+    hidden = ("warehouse_stock", "outlet_stock", "doh_value", "sale_7d", "sale_30d", "avg_daily_sale", "suggested_qty", "markdown_percent")
+    d["items"] = [{**it, **{k: 0 for k in hidden}} for it in d["items"]]
+    d.update(audit_logs=[], approval_remarks=None, reject_reason=None, approved_by=None, created_by=None, distributions=[])
+    sd = d.get("supplier_details") or {}
+    d["supplier_details"] = {k: sd.get(k) for k in ("name", "address", "city", "state", "pincode", "gst_number", "phone", "email")}
+    return d
+
+
 @router.get("/po/{po_id}")
 async def get_po(po_id: int, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
@@ -626,6 +661,8 @@ async def get_po(po_id: int, db: AsyncSession = Depends(get_db)):
 
     sd = await _supplier_details(db, h.supplier_id)
     od = await _outlet_details(db, h.outlet_id)
+    plant = (await db.execute(text("SELECT plant_id, plant_name, plant_address, company_gstin, po_type, revision_no FROM po_headers WHERE id = :i"),
+                              {"i": h.id})).mappings().one()
 
     # Enrich items with product info
     items_out = []
@@ -662,6 +699,7 @@ async def get_po(po_id: int, db: AsyncSession = Depends(get_db)):
         })
 
     return {
+        **plant,
         "id": h.id, "po_no": h.po_no, "supplier_id": h.supplier_id, "supplier_name": sd.get("name"),
         "supplier_details": sd, "outlet_id": h.outlet_id, "outlet_name": od.get("name"), "outlet_details": od, "po_date": str(h.po_date),
         "expected_date": str(h.expected_date) if h.expected_date else None,
@@ -688,8 +726,9 @@ async def get_po(po_id: int, db: AsyncSession = Depends(get_db)):
     }
 
 
-@router.post("/po/guest/{po_id}/submit-invoice")
-async def submit_guest_invoice(po_id: int, body: vendor_invoice_in, db: AsyncSession = Depends(get_db)):
+@router.post("/po/guest/{token}/submit-invoice")
+async def submit_guest_invoice(token: str, body: vendor_invoice_in, db: AsyncSession = Depends(get_db)):
+    po_id = await _shared_po(db, token)
     result = await db.execute(select(po_header).where(po_header.id == po_id))
     h = result.scalar_one_or_none()
     if not h:
@@ -719,8 +758,8 @@ async def update_po(
     h = result.scalar_one_or_none()
     if not h:
         raise HTTPException(404, "PO not found")
-    if h.approval_status not in ("draft",):
-        raise HTTPException(403, "Only draft POs can be edited.")
+    if h.approval_status not in ("draft", "returned", "rejected"):
+        raise HTTPException(403, "Only a draft, returned or rejected PO can be edited. Revise an approved PO first.")
     access.check_outlet(h.outlet_id)
     access.check_outlet(getattr(body, "outlet_id", None))
     if body.items is not None:
@@ -762,6 +801,14 @@ async def update_po(
                                           title=t.title, description=t.description,
                                           sequence_no=i + 1, created_by=user.user_id))
 
+    await db.flush()
+    from app.routers import po_flow
+    if body.po_type:
+        await db.execute(text("UPDATE po_headers SET po_type = :t WHERE id = :i OR parent_po_id = :i"), {"t": body.po_type, "i": po_id})
+        await po_flow.save_trial(db, po_id, body.po_type, po_flow.trial_in(**body.trial) if body.trial else None)
+    if body.plant_id:
+        await po_flow.set_plant(db, po_id, body.plant_id)
+
     await _log_audit(db, po_id, "PO Updated", f"Items/terms updated.", user_id=user.user_id)
     await write_audit(db=db, module="purchases", action="update_po",
                       record_id=po_id, record_no=h.po_no,
@@ -776,37 +823,14 @@ async def approve_po(
     po_id: int, body: po_approve_in,
     db: AsyncSession = Depends(get_db), user=Depends(get_current_user)
 ):
-    result = await db.execute(select(po_header).where(po_header.id == po_id))
-    h = result.scalar_one_or_none()
-    if not h:
-        raise HTTPException(404, "PO not found")
-    access.check_outlet(h.outlet_id)
-
-    old = h.approval_status
-    h.approval_status = body.status
-    h.updated_at = datetime.now()
-
-    if body.status == "approved":
-        h.status = "approved"
-        h.approved_by = user.user_id
-        h.approved_at = datetime.now()
-        h.approval_remarks = body.remarks
-    elif body.status == "cancelled":
-        h.status = "cancelled"
-        h.reject_reason = body.remarks
-
-    await _log_audit(db, po_id, f"Status → {body.status.upper()}", body.remarks or "",
-                     old_status=old, new_status=body.status, user_id=user.user_id)
-    await write_audit(db=db, module="purchases", action="approve_po",
-                      record_id=po_id, record_no=h.po_no,
-                      description=f"PO {h.po_no} status changed to {body.status}",
-                      user_id=user.user_id, user_name=user.username)
+    from app.routers import po_flow
+    new = await po_flow.decide_po(db, po_id, user, body.status, body.remarks)
     await db.commit()
     email = None
-    if body.status == "approved":
+    if new == "approved":
         from app.routers.purchase_controls import on_po_approved
         email = await on_po_approved(db, po_id, user.user_id)
-    return {"success": True, "new_status": body.status, "email": email}
+    return {"success": True, "new_status": new, "email": email}
 
 
 # ── DISTRIBUTION ─────────────────────────────────────────────────────────────
@@ -1155,6 +1179,19 @@ async def create_purchase(
         elif any(it.po_item_id for it in body.items):
             raise HTTPException(400, "PO lines sent without a PO.")
 
+        plant_id = body.plant_id
+        if po_h:
+            extra = (await db.execute(text("""SELECT h.plant_id, h.plant_name, h.po_type, t.ref_no FROM po_headers h
+                LEFT JOIN po_trials t ON t.po_id = h.id WHERE h.id = :i"""), {"i": po_h.id})).mappings().one()
+            if body.plant_id and extra["plant_id"] and body.plant_id != extra["plant_id"]:
+                raise HTTPException(400, f"PO {po_h.po_no} is for delivery to {extra['plant_name']}. It cannot be received at another plant.")
+            plant_id = extra["plant_id"] or body.plant_id
+            if extra["po_type"] != "REGULAR" and extra["ref_no"]:
+                for it in body.items:     # the lot number keeps sample / pilot stock identifiable
+                    b_no = (it.batch_no or "").strip()
+                    if not b_no.startswith(extra["ref_no"]):
+                        it.batch_no = f"{extra['ref_no']}/{b_no}" if b_no else extra["ref_no"]
+
         for it in body.items:
             qty_dec = Decimal(str(it.qty or 0))
             free_dec = Decimal(str(it.free_qty or 0))
@@ -1426,6 +1463,10 @@ async def create_purchase(
                     batch_id=it.get("batch_id"),
                     expiry_date=it.get("expiry_date"),
                 )
+
+        if plant_id:
+            await db.flush()
+            await db.execute(text("UPDATE unit_wise_purchases SET plant_id = :p WHERE id = :i"), {"p": plant_id, "i": h.id})
 
         if not is_draft:      # received goods wait in the Quarantine store until QC releases them
             await db.flush()

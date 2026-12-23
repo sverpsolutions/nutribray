@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
+import { usePlants } from './poFlow'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { purchases_api, type purchase_detail, type po_list_item } from '../../api/purchases'
@@ -99,6 +100,13 @@ export default function PurchaseEntry() {
   // Grid Items State
   const [rows, setRows] = useState<PurchaseRow[]>([])
   const [poId, setPoId] = useState<number | ''>('')
+  const [poPlant, setPoPlant] = useState<{ id: number; name: string } | null>(null)
+  const [receivedPlant, setReceivedPlant] = useState('')
+  const [plants] = usePlants()
+  useEffect(() => {
+    setPoPlant(null); setReceivedPlant('')
+    if (poId) purchases_api.get_po(Number(poId)).then(r => r.data.plant_id && setPoPlant({ id: r.data.plant_id, name: r.data.plant_name || '' })).catch(() => {})
+  }, [poId])
   const [openPos, setOpenPos] = useState<po_list_item[]>([])
   const [hsnList, setHsnList] = useState<{ hsn_code: string; gst_percent: number }[]>([])
 
@@ -899,6 +907,11 @@ export default function PurchaseEntry() {
       }
     }
 
+    if (poPlant && Number(receivedPlant) !== poPlant.id) {
+      toast.error(receivedPlant ? `This PO is for delivery to ${poPlant.name}.` : 'Select the plant where the material was received.')
+      return
+    }
+
     const payload = {
       outlet_id: selectedOutletId ? Number(selectedOutletId) : undefined,
       supplier_id: Number(selectedSupplierId),
@@ -911,6 +924,7 @@ export default function PurchaseEntry() {
       notes: notes.trim() || undefined,
       action: action,
       po_id: poId || undefined,
+      plant_id: receivedPlant ? Number(receivedPlant) : undefined,
       items: flatItems,
     }
 
@@ -1150,6 +1164,17 @@ export default function PurchaseEntry() {
             </select>
           </div>
         </div>
+
+        {poPlant && (
+          <div className="flex items-center gap-2 flex-wrap text-[12px]">
+            <label style={{ width: '90px', textAlign: 'right', color: '#555' }}>Received at<span className="text-red-500 font-bold">*</span>:</label>
+            <select value={receivedPlant} onChange={e => setReceivedPlant(e.target.value)} className="border border-slate-300 rounded-sm px-2 h-6 font-medium text-slate-800">
+              <option value="">— Select plant —</option>
+              {plants.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <span className={receivedPlant && Number(receivedPlant) !== poPlant.id ? 'text-red-600 font-semibold' : 'text-slate-500'}>PO is for delivery to {poPlant.name}</span>
+          </div>
+        )}
 
         {/* ROW 2: Payment Mode, Invoice No., Invoice Date */}
         <div className="flex items-center gap-4 flex-wrap">

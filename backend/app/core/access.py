@@ -20,7 +20,8 @@ from app.core.database import async_session_factory
 from app.core.security import decode_token
 
 ACTIONS = ["view", "create", "edit", "delete", "approve", "cancel", "print", "export", "import", "submit", "reopen", "email",
-           "change_price", "change_batch", "remove_expired", "po", "grn", "wholesale", "items", "prices", "release", "override"]
+           "change_price", "change_batch", "remove_expired", "po", "grn", "wholesale", "items", "prices", "release", "override",
+           "approve_purchase", "approve_plant", "approve_mgmt"]
 A_ALL = ACTIONS
 
 # key, label, kind (module | report), actions offered
@@ -31,7 +32,8 @@ MODULES: list[tuple[str, str, str, list[str]]] = [
     ("suppliers", "Supplier Master", "module", ["view", "create", "edit", "delete", "approve", "export"]),
     ("customers", "Customer Master", "module", ["view", "create", "edit", "delete", "export"]),
     ("outlets", "Outlet Master", "module", ["view", "create", "edit", "delete"]),
-    ("purchase_order", "Purchase Order", "module", ["view", "create", "edit", "delete", "approve", "cancel", "print", "export", "email"]),
+    ("purchase_order", "Purchase Order", "module", ["view", "create", "edit", "delete", "approve", "cancel", "print", "export", "email",
+                                                    "approve_purchase", "approve_plant", "approve_mgmt"]),
     ("grn", "GRN / Purchase Inward", "module", ["view", "create", "edit", "cancel", "print", "export"]),
     ("purchase_return", "Purchase Return", "module", ["view", "create", "approve", "cancel", "print"]),
     ("stock_transfer", "Stock Transfer / Dispatch", "module", ["view", "create", "edit", "approve", "cancel", "print"]),
@@ -110,6 +112,18 @@ ROLE_TEMPLATES: dict[str, list[str]] = {
         + _F("rep_finance", "rep_gst", "rep_sales", "rep_purchase"),
 }
 
+# three-level PO approval: each level is given to its own role only
+PO_LEVELS = ("purchase_order.approve_purchase", "purchase_order.approve_plant", "purchase_order.approve_mgmt")
+for _role, _slugs in ROLE_TEMPLATES.items():
+    if _role not in ("admin", "superadmin"):
+        ROLE_TEMPLATES[_role] = [s for s in _slugs if s not in PO_LEVELS]
+for _role in ("purchase_manager", "dept_purchase"):
+    ROLE_TEMPLATES[_role] += ["purchase_order.approve", "purchase_order.approve_purchase"]
+ROLE_TEMPLATES["dept_management"] += ["purchase_order.approve", "purchase_order.approve_mgmt"]
+ROLE_TEMPLATES["dept_qc"] += ["purchase_order.view"]          # QC evaluates sample and pilot-lot POs
+ROLE_TEMPLATES["plant_head"] = _V("dashboard", "items", "suppliers", "grn", "batches", "samples") + [
+    "purchase_order.view", "purchase_order.print", "purchase_order.approve", "purchase_order.approve_plant"]
+
 # manufacturing: API paths and the screens' own paths -> department (anything else under /manufacturing is Management)
 MFG_PATHS: dict[str, str] = {
     "/manufacturing": "mfg_mis",
@@ -134,7 +148,7 @@ PATHS: dict[str, str] = {
     "/billing": "billing", "/billing/returns": "sales_return", "/estimates": "estimates", "/shifts": "day_shift",
     "/cash": "cash", "/accounts": "accounts", "/schemes": "schemes", "/import-export": "import_export",
     "/users": "users", "/roles": "users", "/permissions": "users", "/access": "users", "/company": "settings",
-    "/samples": "samples", "/samples/qc": "mfg_qc", "/requisitions": "requisition", "/audit-logs": "audit", "/stock-reports": "rep_stock", **MFG_PATHS,
+    "/samples": "samples", "/samples/qc": "mfg_qc", "/purchases/po-approvals": "purchase_order", "/settings/plants": "settings", "/requisitions": "requisition", "/audit-logs": "audit", "/stock-reports": "rep_stock", **MFG_PATHS,
     "/settings/users": "users", "/settings/company": "settings",
     # screen paths whose module differs from their URL prefix
     "/masters/suppliers": "suppliers", "/masters/customers": "customers", "/inventory/batches": "batches", "/inventory/expiry-dashboard": "expiry",

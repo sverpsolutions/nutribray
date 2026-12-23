@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { purchases_api, type po_detail } from '../../api/purchases'
 import { getCompanySettings, type CompanySettings } from '../../api/company'
-import { QRCodeSVG } from 'qrcode.react'
 
 const STATUS_COLOR: Record<string, string> = {
   draft:            'bg-slate-100 text-slate-600 border-slate-300',
@@ -29,7 +28,7 @@ function fmt_dt(s?: string | null) {
 }
 
 export default function POGuestDetail() {
-  const { id } = useParams<{ id: string }>()
+  const { id } = useParams<{ id: string }>()   // the secret share token
 
   const [po, set_po]           = useState<po_detail | null>(null)
   const [loading, set_loading] = useState(true)
@@ -51,7 +50,7 @@ export default function POGuestDetail() {
   const fetchPO = () => {
     set_loading(true)
     Promise.all([
-      purchases_api.get_guest_po(Number(id)),
+      purchases_api.get_guest_po(id!),
       getCompanySettings().catch(() => null)
     ])
       .then(([r, cRes]) => {
@@ -71,7 +70,7 @@ export default function POGuestDetail() {
     setSubmitting(true)
     setSubmitMsg('')
     try {
-      await purchases_api.submit_vendor_invoice(Number(id), {
+      await purchases_api.submit_vendor_invoice(id!, {
         vendor_invoice_no: invNo,
         vendor_invoice_date: invDate,
         vendor_invoice_file: null // Real file upload would go here
@@ -171,15 +170,20 @@ export default function POGuestDetail() {
           </div>
           <div>
             <h3 className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2 py-1.5 uppercase tracking-wider mb-2 rounded border border-emerald-100">Delivery To</h3>
+            {po.plant_name && (
+              <div className="text-sm text-slate-600 mt-1 mb-2">
+                <div className="font-bold text-slate-800 text-lg">{po.plant_name}</div>
+                <div>{po.plant_address}</div>
+                <div className="font-semibold">Our GSTIN: {po.company_gstin}</div>
+              </div>
+            )}
+            <div className={po.plant_name ? 'hidden' : ''}>
             <div className="font-bold text-slate-800 text-lg">{po.is_master ? company?.ho_address || 'Head Office' : po.outlet_name || (company?.brand_name || 'NUTRIBRAY')}</div>
             {po.is_master ? (
               <div className="mt-2 p-3 bg-indigo-50 border border-indigo-200 rounded-lg flex gap-3 items-center">
-                <div className="bg-white p-1 rounded-lg border border-slate-200">
-                  <QRCodeSVG value={`${window.location.origin}/po/guest/${po.id}`} size={64} />
-                </div>
                 <div>
                   <div className="font-black text-indigo-800 text-xs uppercase tracking-wide">MULTIPLE OUTLETS</div>
-                  <p className="text-[10px] text-indigo-600 mt-0.5 leading-tight font-medium">Please scan the QR code to log into the<br/>Vendor Portal and view exact delivery<br/>locations & quantities.</p>
+                  <p className="text-[10px] text-indigo-600 mt-0.5 leading-tight font-medium">See the outlet-wise allocation below.</p>
                 </div>
               </div>
             ) : (po.outlet_name && po.outlet_details && po.outlet_details.name) ? (
@@ -200,6 +204,7 @@ export default function POGuestDetail() {
                 {company?.ho_email && <div>Email: {company.ho_email}</div>}
               </div>
             )}
+            </div>
           </div>
         </div>
 
@@ -276,6 +281,7 @@ export default function POGuestDetail() {
             <p className="text-slate-500 text-sm mt-1">
               Welcome back, <b className="text-slate-700">{po.supplier_name}</b>. Please review your order details below.
             </p>
+            {po.plant_name && <p className="text-slate-600 text-sm mt-1"><b>Deliver to:</b> {po.plant_name}, {po.plant_address} &middot; <b>Our GSTIN:</b> {po.company_gstin}</p>}
           </div>
           <div className="flex gap-2">
             <div className={`px-4 py-2 rounded-xl text-sm font-bold uppercase border ${STATUS_COLOR[po.status] || 'bg-slate-100 text-slate-500 border-slate-200'}`}>

@@ -135,11 +135,11 @@ async def _po(db, h, rows, user, job, b):
     total = sum((i.order_qty * i.rate * (1 + i.gst_percent / 100) for i in items), Decimal(0)).quantize(Decimal("0.01"))
     body = po_create(po_no=await _next_po_no(db), supplier_id=int(h["supplier_id"]), outlet_id=int(h["outlet_id"]), po_date=h.get("po_date") or date.today(),
                      expected_date=h.get("expected_date") or None, total_amount=total, notes=f"Imported from {job['file_name']} ({job['import_no']}). {h.get('notes') or ''}",
-                     status="draft" if h.get("save_as_draft") else "pending_approval", items=items)
+                     status="draft", items=items)
     r = await create_po(body, db, user)          # never 'approved': the normal PO approval (and then the vendor e-mail) follows
     if not r.get("success"):
         raise HTTPException(400, r.get("detail") or "PO could not be created")
-    return r["po_no"], "IMPORTED", f"PO {r['po_no']} created ({'draft' if h.get('save_as_draft') else 'sent for approval'})"
+    return r["po_no"], "IMPORTED", f"PO {r['po_no']} created as draft: choose the delivery plant and submit it"
 
 
 async def _grn(db, h, rows, user, job, b):

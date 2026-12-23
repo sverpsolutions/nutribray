@@ -133,6 +133,12 @@ export interface po_audit_entry {
 }
 
 export interface po_detail {
+  plant_id?: number | null
+  plant_name?: string | null
+  plant_address?: string | null
+  company_gstin?: string | null
+  po_type?: string
+  revision_no?: number
   id: number
   po_no: string
   supplier_id: number
@@ -181,6 +187,8 @@ export interface purchase_item_payload {
 }
 
 export interface purchase_create_payload {
+  po_id?: number
+  plant_id?: number
   outlet_id?: number
   supplier_id: number
   invoice_no: string
@@ -294,11 +302,11 @@ export const purchases_api = {
   get_po: (id: number) =>
     api.get<po_detail>(`/purchases/po/${id}`),
 
-  get_guest_po: (id: number) =>
-    api.get<po_detail>(`/purchases/po/guest/${id}`),
+  get_guest_po: (token: string) =>
+    api.get<po_detail>(`/purchases/po/guest/${token}`),
 
-  submit_vendor_invoice: (id: number, data: { vendor_invoice_no: string; vendor_invoice_date: string; vendor_invoice_file?: string | null }) =>
-    api.post(`/purchases/po/guest/${id}/submit-invoice`, data),
+  submit_vendor_invoice: (token: string, data: { vendor_invoice_no: string; vendor_invoice_date: string; vendor_invoice_file?: string | null }) =>
+    api.post(`/purchases/po/guest/${token}/submit-invoice`, data),
 
   update_po: (id: number, data: Partial<po_create_payload>) =>
     api.put(`/purchases/po/${id}`, data),

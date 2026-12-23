@@ -154,8 +154,7 @@ class mail_settings_in(BaseModel):
 
 @mail.put("/settings")
 async def put_settings(b: mail_settings_in, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
-    if user.role not in ("admin", "superadmin") and b.send_unapproved:
-        raise HTTPException(403, "Only an administrator can allow e-mailing unapproved POs.")
+    b.send_unapproved = False          # a PO reaches the vendor only after final approval
     await db.execute(text("""UPDATE po_email_settings SET auto_send = :auto_send, send_unapproved = :send_unapproved, cc = :cc, reply_to = :reply_to,
         max_attempts = :max_attempts, signature = :signature, updated_by = :u, updated_at = NOW() WHERE id = 1"""), {**b.model_dump(), "u": user.user_id})
     await write_audit(db=db, module="purchase_order", action="po_email_settings", record_id=0, record_no="po_email_settings",

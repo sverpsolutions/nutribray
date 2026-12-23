@@ -34,7 +34,7 @@ export default function MfgIncomingQc({ released = false }: { released?: boolean
       <Table rows={rows} empty={pending ? 'No purchased material is waiting for QC.' : 'No QC results yet.'} cols={[
         ['GRN', (r) => <>{r.purchase_no}<div className="text-[11px] text-slate-500">Inv {r.invoice_no} · {r.invoice_date}</div></>],
         ['Supplier', (r) => r.supplier || '—'],
-        ['Item', (r) => <>{r.item}<div className="text-[11px] text-slate-500">{r.item_type}</div></>],
+        ['Item', (r) => <>{r.item}<div className="text-[11px] text-slate-500">{r.item_type}{r.po_type && r.po_type !== 'REGULAR' ? ` · ${r.po_type === 'PILOT' ? 'Pilot lot' : 'Sample'} ${r.po_no}` : ''}</div></>],
         ['Batch / expiry', (r) => <>{r.batch_no || '—'}<div className="text-[11px] text-slate-500">{r.expiry_date || ''}</div></>],
         ['Received', (r) => `${fmt(r.received)} ${r.unit}`, 'text-right'],
         ...(pending ? [] : [
@@ -43,7 +43,7 @@ export default function MfgIncomingQc({ released = false }: { released?: boolean
         ] as [string, (r: any) => any, string?][]),
         ['QC', (r) => pending ? <button className={btnPri} onClick={() => setOpen(r)}>Record QC</button> : <Badge s={r.qc_status} />],
       ]} />
-      {open && <Decide line={open} stores={data.stores} onClose={() => setOpen(null)} onDone={() => { setOpen(null); load(); }} />}
+      {open && <Decide line={open} stores={data.stores.filter((x) => (x.kind === 'TRIAL') === (open.po_type === 'SAMPLE' || open.po_type === 'PILOT'))} onClose={() => setOpen(null)} onDone={() => { setOpen(null); load(); }} />}
     </div>
   );
 }

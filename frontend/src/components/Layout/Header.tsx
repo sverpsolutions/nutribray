@@ -44,48 +44,23 @@ export default function Header({ onSidebarToggle }: HeaderProps) {
   const notifRef = useRef<HTMLDivElement>(null);
 
   // Notification items list
-  const [notifications, setNotifications] = useState<NotificationItem[]>([
-    {
-      id: '1',
-      title: 'Low Stock Alert',
-      desc: 'Lobster (Small) has reached 0 stock limit',
-      time: '10 mins ago',
-      icon: 'fas fa-exclamation-triangle',
-      color: 'text-red-600 bg-red-50',
-      path: '/inventory/status',
-      read: false,
-    },
-    {
-      id: '2',
-      title: 'New Online Order',
-      desc: 'Order #1042 received from Taj Hotel',
-      time: '30 mins ago',
-      icon: 'fas fa-shopping-bag',
-      color: 'text-green-600 bg-green-50',
-      path: '/admin/shop/orders',
-      read: false,
-    },
-    {
-      id: '3',
-      title: 'SPS Verification',
-      desc: 'GRN-0055 mismatch detected of ₹1,300',
-      time: '1 hour ago',
-      icon: 'fas fa-file-invoice-dollar',
-      color: 'text-amber-600 bg-amber-50',
-      path: '/accounts/bills',
-      read: false,
-    },
-    {
-      id: '4',
-      title: 'Leave Request',
-      desc: 'Ravi Patel requested 1 day Sick Leave',
-      time: '2 hours ago',
-      icon: 'fas fa-calendar-times',
-      color: 'text-violet-600 bg-violet-50',
-      path: '/hr/leaves',
-      read: false,
-    },
-  ]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+
+  // PO approvals waiting, rejected / returned / approved POs, overdue sample feedback
+  useEffect(() => {
+    const look: Record<string, [string, string]> = {
+      waiting: ['fas fa-file-signature', 'text-amber-600 bg-amber-50'], approved: ['fas fa-check', 'text-green-600 bg-green-50'],
+      rejected: ['fas fa-times', 'text-red-600 bg-red-50'], returned: ['fas fa-undo', 'text-amber-600 bg-amber-50'], overdue: ['fas fa-clock', 'text-red-600 bg-red-50'],
+    };
+    const load = () => api.get('/po-notifications').then((r) => setNotifications((prev) => [
+      ...prev.filter((n) => n.id === 'vendor-pending'),
+      ...r.data.map((n: any) => ({ id: n.id, title: n.title, desc: n.desc, time: n.at ? new Date(n.at).toLocaleDateString('en-IN') : '',
+        icon: look[n.kind]?.[0] || 'fas fa-bell', color: look[n.kind]?.[1] || '', path: n.path, read: prev.some((p) => p.id === n.id && p.read) })),
+    ])).catch(() => {});
+    load();
+    const timer = setInterval(load, 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Sync pending registrations count to notifications list dynamically
   useEffect(() => {
@@ -190,7 +165,7 @@ export default function Header({ onSidebarToggle }: HeaderProps) {
         <div className="relative group w-full">
           <i className="fas fa-search absolute left-3.5 top-1/2 -translate-y-1/2 text-text-muted text-[13px]"></i>
           <div className="w-full h-10 bg-[#F9FAFB] border border-border-strong rounded-lg pl-10 pr-20 flex items-center text-[14px] text-text-muted select-none group-hover:border-primary transition-colors">
-            Search screens, items, invoices…
+            <span className="truncate">Search PO, item, GRN…</span>
           </div>
           <div className="absolute inset-y-0 right-2.5 flex items-center">
              <kbd className="px-1.5 py-0.5 bg-white border border-border rounded text-[11px] font-mono text-text-secondary">Ctrl K</kbd>

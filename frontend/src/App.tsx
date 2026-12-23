@@ -1,4 +1,5 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { PoApprovals, PlantMaster } from './pages/purchases/poFlow';
 import { Toaster } from 'react-hot-toast';
 import AppLayout from './layouts/AppLayout';
 import Login from './pages/auth/Login';
@@ -241,6 +242,8 @@ const App = () => {
             <Route path="purchases/grn/new" element={<PurchaseEntry />} />
             <Route path="purchases/grn/:id" element={<Purchases />} />
             <Route path="purchases/po" element={<POList />} />
+            <Route path="purchases/po-approvals" element={<PoApprovals />} />
+            <Route path="settings/plants" element={<PlantMaster />} />
             <Route path="purchases/po/create" element={<POCreate />} />
             <Route path="purchases/po/edit/:id" element={<POCreate />} />
             <Route path="purchases/po/:id" element={<PODetail />} />

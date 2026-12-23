@@ -45,10 +45,12 @@ def _t(v) -> str:
 
 async def po_data(db, po_id: int) -> dict:
     h = (await db.execute(text("""SELECT h.*, s.name AS vendor, s.email AS vendor_email, s.alt_email, s.gst_number AS vendor_gstin,
-        s.address AS vendor_address, s.city AS vendor_city, s.phone AS vendor_phone, o.outlet_name AS deliver_to, o.address AS deliver_address,
+        s.address AS vendor_address, s.city AS vendor_city, s.phone AS vendor_phone, COALESCE(h.plant_name, o.outlet_name) AS deliver_to,
+        COALESCE(h.plant_address, o.address) AS deliver_address, c.name AS contact_name, c.email AS contact_email, tr.ref_no AS trial_ref,
         t.payment_terms, t.delivery_terms, u.name AS approved_by_name
         FROM po_headers h JOIN suppliers s ON s.id = h.supplier_id LEFT JOIN outlets o ON o.id = h.outlet_id
-        LEFT JOIN supplier_po_terms t ON t.supplier_id = h.supplier_id LEFT JOIN users u ON u.id = h.approved_by WHERE h.id = :i"""),
+        LEFT JOIN supplier_po_terms t ON t.supplier_id = h.supplier_id LEFT JOIN users u ON u.id = h.approved_by
+        LEFT JOIN users c ON c.id = h.created_by LEFT JOIN po_trials tr ON tr.po_id = h.id WHERE h.id = :i"""),
         {"i": po_id})).mappings().first()
     if not h:
         raise ValueError("PO not found")
@@ -73,12 +75,17 @@ def build_pdf(d: dict) -> bytes:
             pdf.multi_cell(0, 4.5, _t(line), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
     pdf.set_font("Helvetica", "B", 13)
-    pdf.cell(0, 8, "PURCHASE ORDER", align="C", new_x="LMARGIN", new_y="NEXT")
+    title = {"SAMPLE": "SAMPLE PURCHASE ORDER", "PILOT": "PILOT LOT / TRIAL PURCHASE ORDER"}.get(h.get("po_type"), "PURCHASE ORDER")
+    pdf.cell(0, 8, title + (f" (Revision {h['revision_no']})" if h.get("revision_no") else ""), align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 9)
     left = [f"PO No: {h['po_no']}", f"PO Date: {h['po_date']:%d-%m-%Y}", f"Expected delivery: {h['expected_date']:%d-%m-%Y}" if h["expected_date"] else "",
-            f"Approved by: {h.get('approved_by_name') or '-'}"]
+            f"Approved by: {h.get('approved_by_name') or '-'}",
+            f"Our GSTIN: {h.get('company_gstin') or co.get('gstin') or '-'}",
+            f"Purchase contact: {h.get('contact_name') or '-'}"]
     right = [f"Vendor: {h['vendor']}", f"GSTIN: {h['vendor_gstin'] or '-'}", _t(f"{h['vendor_address'] or ''} {h['vendor_city'] or ''}").strip(),
-             f"Deliver to: {h['deliver_to'] or 'Head Office'}"]
+             f"Deliver to: {h['deliver_to'] or 'Head Office'}", f"Lot no: {h['trial_ref']}" if h.get("trial_ref") else ""]
+    right += [""] * (len(left) - len(right))
+    left += [""] * (len(right) - len(left))
     for a, b in zip(left, right):
         pdf.cell(90, 5, _t(a))
         pdf.cell(0, 5, _t(b)[:95], new_x="LMARGIN", new_y="NEXT")
@@ -126,6 +133,8 @@ def body_html(d: dict, signature: Optional[str]) -> str:
 <p>Please find attached our approved Purchase Order <b>{_e(h['po_no'])}</b> dated {h['po_date']:%d-%m-%Y}.</p>
 <p><b>Deliver to:</b> {_e(h['deliver_to'] or 'Head Office')}{'<br>' + _e(h['deliver_address']) if h.get('deliver_address') else ''}<br>
 <b>Expected delivery:</b> {h['expected_date'].strftime('%d-%m-%Y') if h['expected_date'] else '-'}<br>
+<b>Our GSTIN:</b> {_e(h.get('company_gstin') or co.get('gstin') or '-')}<br>
+<b>Purchase contact:</b> {_e(h.get('contact_name') or '-')}{' · ' + _e(h['contact_email']) if h.get('contact_email') else ''}<br>
 <b>Total PO value:</b> Rs. {Decimal(str(h['total_amount'] or 0)):.2f}<br>
 <b>Payment terms:</b> {_e(h.get('payment_terms') or '-')}<br><b>Delivery terms:</b> {_e(h.get('delivery_terms') or '-')}</p>
 <table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;font-size:12px">
@@ -149,7 +158,7 @@ async def enqueue(db, po_id: int, user_id: Optional[int], trigger: str = "APPROV
         JOIN suppliers s ON s.id = h.supplier_id WHERE h.id = :i"""), {"i": po_id})).mappings().first()
     if not h:
         raise ValueError("PO not found")
-    if h["approval_status"] != "approved" and not (st and st["send_unapproved"]):
+    if h["approval_status"] != "approved":
         raise ValueError(f"PO {h['po_no']} is not approved — it cannot be e-mailed to the vendor.")
     to = valid_emails(h["email"]) or valid_emails(h["alt_email"])
     if not to:
@@ -188,6 +197,8 @@ async def send_one(row_id: int) -> str:
             if not configured():
                 raise PermissionError("Outlook (Microsoft Graph) is not configured on the server (MS_TENANT_ID / MS_CLIENT_ID / MS_CLIENT_SECRET / MS_SENDER).")
             d = await po_data(db, row["po_id"])
+            if d["h"]["approval_status"] != "approved":
+                raise ValueError("PO is not approved (revised or cancelled); not sent.")
             pdf = build_pdf(d)
             msg = {"message": {"subject": row["subject"], "body": {"contentType": "HTML", "content": body_html(d, st["signature"] if st else None)},
                                "toRecipients": [{"emailAddress": {"address": a}} for a in valid_emails(row["to_email"])],

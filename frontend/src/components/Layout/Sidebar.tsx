@@ -77,6 +77,7 @@ const ALL_SECTIONS = [
     icon: 'fas fa-shopping-cart',
     children: [
       { label: 'PO List', to: '/purchases/po', icon: 'fas fa-file-invoice' },
+      { label: 'PO Approvals', to: '/purchases/po-approvals', icon: 'fas fa-check-double' },
       { label: 'Create New PO', to: '/purchases/po/create', icon: 'fas fa-plus-circle' },
       { label: 'Suppliers', to: '/masters/suppliers', icon: 'fas fa-truck' },
       { label: 'Purchase Return', to: '/purchase-returns/create', icon: 'fas fa-undo' },
@@ -280,6 +281,7 @@ const ALL_SECTIONS = [
     color: '#94a3b8', // Slate
     children: [
       { label: 'Company Profile', to: '/settings/company', icon: 'fas fa-building' },
+      { label: 'Plant Master', to: '/settings/plants', icon: 'fas fa-industry' },
       { label: 'Users & Locations', to: '/settings/users', icon: 'fas fa-user-shield' },
       { label: 'Payment Modes', to: '/settings/payment-modes', icon: 'fas fa-wallet' },
       { label: 'Discount Control', to: '/settings/discounts', icon: 'fas fa-percent' },

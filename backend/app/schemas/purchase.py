@@ -85,6 +85,9 @@ class po_audit_out(BaseModel):
 # ── PO HEADER SCHEMAS ─────────────────────────────────────────────────────────
 class po_create(BaseModel):
     po_no: str
+    plant_id: int | None = None
+    po_type: str = "REGULAR"
+    trial: dict | None = None
     supplier_id: int
     outlet_id: int | None = None
     po_date: date
@@ -114,6 +117,9 @@ class vendor_invoice_in(BaseModel):
 
 
 class po_update(BaseModel):
+    plant_id: int | None = None
+    po_type: str | None = None
+    trial: dict | None = None
     supplier_id: int | None = None
     outlet_id: int | None = None
     expected_date: date | None = None
@@ -307,6 +313,7 @@ class purchase_item_in(BaseModel):
 
 
 class purchase_create(BaseModel):
+    plant_id: int | None = None
     outlet_id: int | None = None
     supplier_id: int
     invoice_no: str

@@ -680,15 +680,15 @@ async def incoming_qc_list(status: str = "PENDING", db: AsyncSession = Depends(g
     rows = await _rows(db, f"""SELECT pi.id, p.id AS purchase_id, p.purchase_no, p.invoice_no, p.invoice_date, p.outlet_id, s.name AS supplier,
         pi.product_id, pr.name AS item, pr.item_type, pi.unit, pi.qty + COALESCE(pi.free_qty, 0) AS received, pi.batch_no, pi.expiry_date,
         pi.qc_status, pi.accepted_qty, pi.rejected_qty, pi.inspection_reference, pi.supplier_lot_no, pi.coa_attachment,
-        pi.quarantined_qty, t.name AS temperature_category, t.min_c, t.max_c
+        pi.quarantined_qty, t.name AS temperature_category, t.min_c, t.max_c, COALESCE(po.po_type, 'REGULAR') AS po_type, po.po_no
         FROM unit_wise_purchase_items pi JOIN unit_wise_purchases p ON p.id = pi.purchase_id JOIN products pr ON pr.id = pi.product_id
-        LEFT JOIN suppliers s ON s.id = p.supplier_id
+        LEFT JOIN suppliers s ON s.id = p.supplier_id LEFT JOIN po_headers po ON po.id = p.po_id
         LEFT JOIN LATERAL (SELECT tc.name, tc.min_c, tc.max_c FROM item_packaging_master pk
             JOIN temperature_category_master tc ON tc.id = pk.temperature_category_id
             WHERE pk.product_id = pi.product_id AND pk.is_active LIMIT 1) t ON TRUE
         WHERE p.status <> 'draft' AND {"pi.qc_status <> 'PENDING'" if done else "pi.qc_status = 'PENDING'"}
         ORDER BY p.id {"DESC" if done else "ASC"}, pi.id LIMIT 500""")
-    stores = await _rows(db, "SELECT id, name, kind FROM mfg_stores WHERE is_active AND kind IN ('RAW','PACKAGING','PLAIN_TIN','PRINTED') ORDER BY id")
+    stores = await _rows(db, "SELECT id, name, kind FROM mfg_stores WHERE is_active AND kind IN ('RAW','PACKAGING','PLAIN_TIN','PRINTED','TRIAL') ORDER BY id")
     return {"rows": rows, "stores": stores}
 
 
@@ -751,7 +751,12 @@ async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession =
 
     if b.accepted_qty > 0:
         kind = (await db.execute(text("SELECT kind FROM mfg_stores WHERE id = :s AND is_active"), {"s": b.to_store_id})).scalar()
-        if kind not in ("RAW", "PACKAGING", "PLAIN_TIN", "PRINTED"):
+        po_type = (await db.execute(text("""SELECT po.po_type FROM unit_wise_purchases p JOIN po_headers po ON po.id = p.po_id
+            WHERE p.id = :i"""), {"i": r["purchase_id"]})).scalar()
+        if po_type in ("SAMPLE", "PILOT"):
+            if kind != "TRIAL":
+                raise HTTPException(400, "Sample and pilot lot material goes into the Sample / Pilot Lot Store.")
+        elif kind not in ("RAW", "PACKAGING", "PLAIN_TIN", "PRINTED"):
             raise HTTPException(400, "Accepted material goes into the Raw Material, Packaging, Plain Tin or Printed Tin store.")
         await release(b.to_store_id, b.accepted_qty, kind, f"QC accepted: {b.remarks}")
     if b.rejected_qty > 0:

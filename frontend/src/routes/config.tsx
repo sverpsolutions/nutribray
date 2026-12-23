@@ -151,6 +151,7 @@ import DiscountPolicy from '../pages/retail/DiscountPolicy';
 import ExcelImport from '../pages/retail/ExcelImport';
 import { PoEmailSettings } from '../pages/retail/purchaseControls';
 import TelegramAssistant from '../pages/settings/TelegramAssistant';
+import { PoApprovals, PlantMaster } from '../pages/purchases/poFlow';
 
 export interface RouteConfig {
   id: string;
@@ -199,6 +200,8 @@ export const APP_ROUTES: RouteConfig[] = [
   { id: '304', path: '/billing/invoices/new', component: InvoiceCreate, title: 'New Invoice Form' },
   { id: '401', path: '/purchases/list', component: Purchases, title: 'Purchases' },
   { id: '402', path: '/purchases/po', component: POList, title: 'PO List' },
+  { id: '420', path: '/purchases/po-approvals', component: PoApprovals, title: 'PO Approvals' },
+  { id: '920', path: '/settings/plants', component: PlantMaster, title: 'Plant Master' },
   { id: '403', path: '/purchases/po/create', component: POCreate, title: 'Create PO' },
   { id: '404', path: '/purchases/po/edit/:id', component: POCreate, title: 'Edit PO' },
   { id: '405', path: '/purchases/po/:id', component: PODetail, title: 'PO Detail' },

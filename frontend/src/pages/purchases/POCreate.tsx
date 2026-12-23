@@ -4,6 +4,8 @@ import { purchases_api, type item_intel, type po_item_payload, type po_term_payl
 import { masters_api } from '../../api/masters'
 import { suppliers_api } from '../../api/suppliers'
 import { products_api } from '../../api/products'
+import api from '../../api/axios'
+import { PO_TYPES, usePlants } from './poFlow'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface grid_row {
@@ -53,6 +55,11 @@ export default function POCreate() {
     const d = new Date(); d.setDate(d.getDate() + 7); return d.toISOString().slice(0, 10)
   })
   const [notes, set_notes] = useState('')
+  const [plants] = usePlants()
+  const [plant_id, set_plant_id] = useState('')
+  const [po_type, set_po_type] = useState('REGULAR')
+  const [trial, set_trial] = useState<Record<string, any>>({ is_paid: true })
+  const [samples, set_samples] = useState<any[]>([])
   const [markdown_mode, set_markdown_mode] = useState(false)
   const [global_md_pct, set_global_md_pct] = useState(0)
 
@@ -97,6 +104,16 @@ export default function POCreate() {
       purchases_api.get_next_po_no().then(r => set_po_no(r.data.po_no)).catch(() => {})
     }
   }, [])
+
+  useEffect(() => { api.get('/samples', { params: { per_page: 200 } }).then(r => set_samples(r.data.rows || [])).catch(() => {}) }, [])
+  useEffect(() => {
+    if (!id) return
+    api.get(`/purchases/po/${id}/flow`).then(({ data }) => {
+      set_plant_id(String(data.plant_id || ''))
+      set_po_type(data.po_type)
+      if (data.trial) set_trial(Object.fromEntries(Object.entries(data.trial).map(([k, v]) => [k, v ?? ''])))
+    }).catch(() => {})
+  }, [id])
 
   // ── Load existing PO ──────────────────────────────────────────────────────
   useEffect(() => {
@@ -253,12 +270,16 @@ export default function POCreate() {
   // ── Submit ────────────────────────────────────────────────────────────────
   async function submit(status: string) {
     if (!supplier_id) { set_error('Select a Supplier'); return }
-    if (!is_multi_outlet && !outlet_id) { set_error('Select a Delivery Outlet'); return }
+    if (!plant_id) { set_error('Select the Delivery Plant'); return }
+    if (po_type !== 'REGULAR' && !String(trial.purpose || '').trim()) { set_error('Enter the purpose of the sample / trial'); return }
     if (is_multi_outlet && selected_outlets.length === 0) { set_error('Select at least one outlet for distribution'); return }
     if (!rows.length) { set_error('Add at least one item'); return }
 
     set_saving(true)
     set_error('')
+    const t = ['smp_request_id', 'title', 'purpose', 'requested_by', 'parameters', 'qc_requirements', 'feedback_due_date', 'is_paid', 'sample_cost', 'remarks']
+      .reduce((o, k) => ({ ...o, [k]: trial[k] === '' || trial[k] === undefined ? null : trial[k] }), {} as any)
+    const extras = { plant_id: Number(plant_id), po_type, trial: { ...t, is_paid: trial.is_paid !== false } }
 
     const items: po_item_payload[] = rows.map(r => ({
       product_id: r.product_id,
@@ -287,16 +308,17 @@ export default function POCreate() {
     try {
       if (is_edit) {
         await purchases_api.update_po(Number(id), {
-          supplier_id: Number(supplier_id), outlet_id: Number(outlet_id),
+          supplier_id: Number(supplier_id), outlet_id: Number(outlet_id) || undefined, ...extras,
           expected_date, delivery_days: lead_days, notes,
           total_amount: grand_total, markdown_enabled: markdown_mode,
           items, dynamic_terms: dynamic,
         })
+        if (status === 'pending_approval') await api.post(`/purchases/po/${id}/submit`)
         navigate(`/purchases/po/${id}`)
       } else {
         if (is_multi_outlet) {
           const res = await purchases_api.create_multi_po({
-            po_no, supplier_id: Number(supplier_id),
+            po_no, supplier_id: Number(supplier_id), ...extras,
             po_date, expected_date, delivery_days: lead_days,
             total_amount: grand_total, notes, markdown_enabled: markdown_mode, status,
             items: items as any, fixed_terms: fixed, dynamic_terms: dynamic,
@@ -304,7 +326,7 @@ export default function POCreate() {
           navigate(`/purchases/po/${res.data.po_id}`)
         } else {
           const res = await purchases_api.create_po({
-            po_no, supplier_id: Number(supplier_id), outlet_id: Number(outlet_id),
+            po_no, supplier_id: Number(supplier_id), outlet_id: Number(outlet_id) || undefined, ...extras,
             po_date, expected_date, delivery_days: lead_days,
             total_amount: grand_total, notes, markdown_enabled: markdown_mode, status,
             items, fixed_terms: fixed, dynamic_terms: dynamic,
@@ -318,6 +340,13 @@ export default function POCreate() {
       set_saving(false)
     }
   }
+
+  const field = 'mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 text-sm font-normal bg-white'
+  const trial_field = (k: string, name: string, type = 'text') => (
+    <label className="block text-xs font-bold text-slate-600">{name}
+      <input type={type} className={field} value={trial[k] ?? ''} onChange={e => set_trial({ ...trial, [k]: e.target.value })} />
+    </label>
+  )
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
@@ -373,6 +402,46 @@ export default function POCreate() {
         </div>
       </div>
 
+      {/* ── Delivery plant and PO type ── */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-5 grid md:grid-cols-3 gap-4">
+        <label className="block text-xs font-bold text-slate-600">Delivery Plant <span className="text-red-500">*</span>
+          <select className={field} value={plant_id} onChange={e => set_plant_id(e.target.value)}>
+            <option value="">— Select plant —</option>
+            {plants.filter(p => p.is_active || String(p.id) === plant_id).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </label>
+        <label className="block text-xs font-bold text-slate-600">PO Type
+          <select className={field} value={po_type} onChange={e => set_po_type(e.target.value)}>
+            {PO_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </label>
+        <label className="block text-xs font-bold text-slate-600">{po_type === 'REGULAR' ? 'Approved sample reference (optional)' : 'Sample request reference (optional)'}
+          <select className={field} value={trial.smp_request_id || ''} onChange={e => set_trial({ ...trial, smp_request_id: e.target.value ? Number(e.target.value) : '' })}>
+            <option value="">— None —</option>
+            {samples.filter(r => po_type !== 'REGULAR' ? !['CANCELLED', 'CLOSED'].includes(r.status) : /APPROVED|QC_APPROVED/.test(r.status)).map(r => <option key={r.id} value={r.id}>{r.request_no}</option>)}
+          </select>
+        </label>
+        {plants.filter(p => String(p.id) === plant_id).map(p => (
+          <p key={p.id} className="md:col-span-3 text-sm text-slate-700 bg-slate-50 rounded-lg px-3 py-2"><b>Deliver to:</b> {p.address} &nbsp; <b>GSTIN:</b> {p.gstin}</p>
+        ))}
+        {po_type !== 'REGULAR' && <>
+          {trial_field('title', po_type === 'PILOT' ? 'Trial name' : 'Sample name')}
+          {trial_field('purpose', po_type === 'PILOT' ? 'Trial purpose *' : 'Sample purpose *')}
+          {trial_field('requested_by', 'Requested by')}
+          {trial_field('parameters', po_type === 'PILOT' ? 'Trial parameters' : 'QC parameters')}
+          {trial_field('qc_requirements', 'QC requirements')}
+          {trial_field('feedback_due_date', po_type === 'PILOT' ? 'Expected feedback date' : 'Feedback due date', 'date')}
+          <label className="block text-xs font-bold text-slate-600">Free / Paid sample
+            <select className={field} value={trial.is_paid === false ? 'free' : 'paid'} onChange={e => set_trial({ ...trial, is_paid: e.target.value === 'paid' })}>
+              <option value="paid">Paid</option><option value="free">Free (enter rate 0)</option>
+            </select>
+          </label>
+          {trial_field('sample_cost', 'Sample cost', 'number')}
+          {trial_field('remarks', 'Remarks')}
+          <p className="md:col-span-3 text-xs text-slate-500">Item, quantity, unit, vendor and expected delivery date are entered below.</p>
+        </>}
+      </div>
+
       {/* ── Order Details Card ── */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
         {/* Card top accent */}
@@ -424,7 +493,7 @@ export default function POCreate() {
             <div className="md:col-span-4">
               <div className="flex items-center justify-between mb-1">
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                  Delivery Outlet <span className="text-red-400">*</span>
+                  Delivery Outlet (optional)
                 </label>
                 {!is_edit && (
                   <label className="flex items-center gap-1.5 text-[10px] font-bold text-indigo-500 cursor-pointer hover:text-indigo-600 transition-colors">
@@ -805,10 +874,6 @@ export default function POCreate() {
             <button onClick={() => submit('pending_approval')} disabled={saving}
               className="px-4 py-2.5 bg-blue-600 text-white rounded-xl text-sm font-bold hover:bg-blue-700 disabled:opacity-50">
               📤 Submit for Approval
-            </button>
-            <button onClick={() => submit('approved')} disabled={saving}
-              className="px-5 py-2.5 bg-green-600 text-white rounded-xl text-sm font-bold hover:bg-green-700 disabled:opacity-50 shadow-md">
-              ✓ Approve & Finalize
             </button>
           </div>
         </div>

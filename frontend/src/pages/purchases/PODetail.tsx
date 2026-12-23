@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import { purchases_api, type po_detail } from '../../api/purchases'
 import { getCompanySettings, type CompanySettings } from '../../api/company'
-import { QRCodeSVG } from 'qrcode.react'
 import { NewItemRequest, PoEmailPanel } from '../retail/purchaseControls'
+import { PoFlowPanel } from './poFlow'
 
 const STATUS_COLOR: Record<string, string> = {
   draft:            'bg-slate-100 text-slate-600 border-slate-300',
@@ -42,10 +42,6 @@ export default function PODetail() {
   const [po, set_po]           = useState<po_detail | null>(null)
   const [new_item, set_new_item] = useState(false)
   const [loading, set_loading] = useState(true)
-  const [approving, set_approving] = useState(false)
-  const [remarks, set_remarks]     = useState('')
-  const [show_approve, set_show_approve] = useState(false)
-  const [approve_action, set_approve_action] = useState<'approved' | 'rejected'>('approved')
   const [company, set_company] = useState<CompanySettings | null>(null)
   const [err, set_err] = useState<string | null>(null)
 
@@ -63,22 +59,6 @@ export default function PODetail() {
       .catch(() => set_err('Failed to load PO'))
       .finally(() => set_loading(false))
   }, [id])
-
-  async function do_approve() {
-    if (!id) return
-    set_approving(true)
-    try {
-      await purchases_api.approve_po(Number(id), approve_action, remarks)
-      const r = await purchases_api.get_po(Number(id))
-      set_po(r.data)
-      set_show_approve(false)
-      set_remarks('')
-    } catch (e: any) {
-      set_err(e?.response?.data?.detail || 'Action failed')
-    } finally {
-      set_approving(false)
-    }
-  }
 
   if (loading) {
     return (
@@ -107,7 +87,9 @@ export default function PODetail() {
   let is_igst = false
   const sup_gst = po.supplier_details?.gst_number || ''
   let del_gst = ''
-  if (po.outlet_name && po.outlet_details?.gst_number) {
+  if (po.company_gstin) {
+    del_gst = po.company_gstin
+  } else if (po.outlet_name && po.outlet_details?.gst_number) {
     del_gst = po.outlet_details.gst_number
   } else {
     del_gst = '07AAECN3440L1Z8' // HO GSTIN
@@ -163,9 +145,11 @@ export default function PODetail() {
             {company?.company_cin && <p className="text-sm text-slate-600">CIN: {company.company_cin}</p>}
           </div>
           <div className="text-right">
-            <h2 className="text-2xl font-black text-blue-800 bg-blue-50 px-4 py-2 rounded-lg inline-block uppercase tracking-widest border border-blue-200">PURCHASE ORDER</h2>
+            <h2 className="text-2xl font-black text-blue-800 bg-blue-50 px-4 py-2 rounded-lg inline-block uppercase tracking-widest border border-blue-200">{po.po_type === 'PILOT' ? 'PILOT LOT / TRIAL ORDER' : po.po_type === 'SAMPLE' ? 'SAMPLE ORDER' : 'PURCHASE ORDER'}</h2>
+            {po.approval_status !== 'approved' && <div className="text-sm font-bold text-red-600 mt-1">NOT APPROVED — not for supply</div>}
             <div className="mt-4">
-              <div className="text-sm font-bold text-slate-800">PO No: {po.po_no}</div>
+              <div className="text-sm font-bold text-slate-800">PO No: {po.po_no}{po.revision_no ? ` (Rev ${po.revision_no})` : ''}</div>
+              {po.company_gstin && <div className="text-sm font-bold text-slate-800">GSTIN: {po.company_gstin}</div>}
               <div className="text-sm text-slate-600">Date: {fmt_date(po.po_date)}</div>
               <div className="text-sm text-slate-600">Expected: {fmt_date(po.expected_date)}</div>
             </div>
@@ -190,15 +174,19 @@ export default function PODetail() {
           </div>
           <div>
               <h3 className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2 py-1.5 uppercase tracking-wider mb-2 rounded border border-emerald-100">Delivery To</h3>
+              {po.plant_name ? (
+                <div className="text-sm text-slate-600 mt-1">
+                  <div className="font-bold text-slate-800 text-lg">{po.plant_name}</div>
+                  <div>{po.plant_address}</div>
+                  <div className="font-semibold">Our GSTIN: {po.company_gstin}</div>
+                </div>
+              ) : <>
               <div className="font-bold text-slate-800 text-lg">{po.is_master ? company?.ho_address || 'Head Office' : po.outlet_name || (company?.brand_name || 'NUTRIBRAY')}</div>
               {po.is_master ? (
                 <div className="mt-2 p-3 bg-indigo-50 border border-indigo-200 rounded-lg flex gap-3 items-center">
-                  <div className="bg-white p-1 rounded-lg border border-slate-200">
-                    <QRCodeSVG value={`${window.location.origin}/po/guest/${po.id}`} size={64} />
-                  </div>
                   <div>
                     <div className="font-black text-indigo-800 text-xs uppercase tracking-wide">MULTIPLE OUTLETS</div>
-                    <p className="text-[10px] text-indigo-600 mt-0.5 leading-tight font-medium">Please scan the QR code to log into the<br/>Vendor Portal and view exact delivery<br/>locations & quantities.</p>
+                    <p className="text-[10px] text-indigo-600 mt-0.5 leading-tight font-medium">See the outlet-wise allocation below.</p>
                   </div>
                 </div>
               ) : (po.outlet_name && po.outlet_details && po.outlet_details.name) ? (
@@ -219,6 +207,7 @@ export default function PODetail() {
                   {company?.ho_email && <div>Email: {company.ho_email}</div>}
                 </div>
               )}
+              </>}
             </div>
         </div>
       </div>
@@ -248,38 +237,14 @@ export default function PODetail() {
           <button
             onClick={() => window.print()}
             className="px-4 py-2 border border-blue-200 text-blue-700 bg-blue-50 text-sm font-bold rounded-xl hover:bg-blue-100 transition-colors">
-            <i className="fas fa-print mr-1.5"></i> Print / PDF
+            <i className="fas fa-print mr-1.5"></i> {po.approval_status === 'approved' ? 'Print / PDF' : 'Print (not approved)'}
           </button>
-          <button
-            onClick={() => {
-              const url = `${window.location.origin}/po/guest/${po.id}`;
-              navigator.clipboard.writeText(url);
-              alert('Guest Link copied to clipboard!\nYou can email this link to the supplier.');
-            }}
-            className="px-4 py-2 border border-slate-200 text-slate-600 bg-white text-sm font-semibold rounded-xl hover:bg-slate-50 transition-colors">
-            <i className="fas fa-link mr-1.5"></i> Copy Share Link
-          </button>
-
-          {po.status === 'draft' && (
+          {['draft', 'returned', 'rejected'].includes(po.approval_status) && (
             <button
               onClick={() => navigate(`/purchases/po/edit/${po.id}`)}
               className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold rounded-xl transition-colors">
               <i className="fas fa-edit mr-1.5"></i> Edit PO
             </button>
-          )}
-          {po.approval_status === 'pending' && (
-            <>
-              <button
-                onClick={() => { set_approve_action('approved'); set_show_approve(true) }}
-                className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm font-bold rounded-xl transition-colors">
-                <i className="fas fa-check mr-1.5"></i> Approve
-              </button>
-              <button
-                onClick={() => { set_approve_action('rejected'); set_show_approve(true) }}
-                className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white text-sm font-bold rounded-xl transition-colors">
-                <i className="fas fa-times mr-1.5"></i> Reject
-              </button>
-            </>
           )}
           {(po.approval_status === 'approved' || po.status === 'approved' || po.status === 'partial') && po.status !== 'cancelled' && (
             <button
@@ -301,38 +266,8 @@ export default function PODetail() {
       </div>
 
       {new_item && <NewItemRequest purchaseRef={po.po_no} supplierId={(po as any).supplier_id} onClose={() => set_new_item(false)} />}
+      <PoFlowPanel poId={po.id} onChange={() => purchases_api.get_po(po.id).then(r => set_po(r.data))} />
       <div className="print:hidden"><PoEmailPanel poId={po.id} approved={po.approval_status === 'approved'} /></div>
-
-      {/* Approve modal */}
-      {show_approve && (
-        <div className="fixed inset-0 bg-black/30 z-50 flex items-center justify-center">
-          <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-md">
-            <h2 className="font-bold text-slate-800 mb-4">
-              {approve_action === 'approved' ? '✅ Approve PO' : '❌ Reject PO'}
-            </h2>
-            <textarea
-              value={remarks}
-              onChange={e => set_remarks(e.target.value)}
-              rows={3}
-              placeholder="Remarks (optional for approval, required for rejection)…"
-              className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-blue-400"
-            />
-            {err && <p className="text-xs text-red-600 mt-2">{err}</p>}
-            <div className="flex justify-end gap-2 mt-4">
-              <button onClick={() => set_show_approve(false)}
-                className="px-4 py-2 border border-slate-200 text-slate-600 text-sm rounded-xl hover:bg-slate-50">
-                Cancel
-              </button>
-              <button onClick={do_approve} disabled={approving}
-                className={`px-5 py-2 text-white text-sm font-bold rounded-xl transition-colors disabled:opacity-50 ${
-                  approve_action === 'approved' ? 'bg-green-600 hover:bg-green-700' : 'bg-red-500 hover:bg-red-600'
-                }`}>
-                {approving ? '…' : approve_action === 'approved' ? 'Confirm Approve' : 'Confirm Reject'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 print:hidden">

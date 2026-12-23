@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { VendorContact } from '../purchases/poFlow'
 import { useParams, Link } from 'react-router-dom'
 import {
   suppliers_api,
@@ -581,6 +582,8 @@ export default function SupplierDetail() {
               </p>
             </div>
           </div>
+
+          <VendorContact supplierId={supplierId} />
 
           {/* Quick Summary Grid */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

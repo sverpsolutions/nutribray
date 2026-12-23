@@ -78,6 +78,9 @@ app.include_router(warehouse.router, prefix=API_PREFIX)
 app.include_router(wms.router,       prefix=API_PREFIX)
 app.include_router(packaging.router,     prefix=API_PREFIX)
 app.include_router(import_export.router, prefix=API_PREFIX)
+from app.routers import po_flow, search
+app.include_router(po_flow.router, prefix=API_PREFIX)     # before purchases: /purchases/po-approvals is not a GRN id
+app.include_router(search.router, prefix=API_PREFIX)
 app.include_router(purchases.router,     prefix=API_PREFIX)
 # Phase 6 — Channel Partner Pricing Engine
 app.include_router(channels.router,      prefix=API_PREFIX)

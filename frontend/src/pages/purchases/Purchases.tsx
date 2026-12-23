@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
+import { usePlants } from './poFlow'
 import { useNavigate, useLocation, useParams } from 'react-router-dom'
 import { toast } from 'react-hot-toast'
 import {
@@ -32,6 +33,7 @@ function fmt_date(s?: string | null) {
 }
 
 interface InwardItemRow extends purchase_item_payload {
+  po_item_id?: number
   product_name: string
   mrp?: number
 }
@@ -60,6 +62,9 @@ export default function Purchases() {
   const [showNewModal, set_showNewModal] = useState(false)
   const [submitting, set_submitting] = useState(false)
   const [selectedSupplierId, set_selectedSupplierId] = useState<number | ''>('')
+  const [poPlant, set_poPlant] = useState<{ id: number; name: string } | null>(null)
+  const [receivedPlant, set_receivedPlant] = useState('')
+  const [plants] = usePlants()
   const [selectedOutletId, set_selectedOutletId] = useState<number | ''>('')
   const [invoiceNo, set_invoiceNo] = useState('')
   const [invoiceDate, set_invoiceDate] = useState(new Date().toISOString().slice(0, 10))
@@ -248,12 +253,15 @@ export default function Purchases() {
       if (po.vendor_invoice_date) set_invoiceDate(po.vendor_invoice_date)
       set_inwardNotes(`Inward against PO #${po.po_no}`)
       set_selectedPOId(po.id)
+      set_poPlant(po.plant_id ? { id: po.plant_id, name: po.plant_name || '' } : null)
+      set_receivedPlant('')
 
-      const items: InwardItemRow[] = (po.items || []).map(it => ({
+      const items: InwardItemRow[] = (po.items || []).filter(it => Number(it.order_qty) > Number(it.received_qty || 0)).map(it => ({
+        po_item_id: it.id,
         product_id: it.product_id,
         product_name: it.product_name || `Item #${it.product_id}`,
         item_code: it.item_code || '',
-        qty: Math.max(0, Number(it.order_qty) - Number(it.received_qty || 0)) || Number(it.order_qty) || 1,
+        qty: Number(it.order_qty) - Number(it.received_qty || 0),
         pcs: 0,
         unit: it.base_unit || 'PCS',
         price: Number(it.rate || 0),
@@ -320,6 +328,12 @@ export default function Purchases() {
       return
     }
 
+    const linked = !!selectedPOId && inwardItems.some(it => it.po_item_id)
+    if (linked && poPlant && Number(receivedPlant) !== poPlant.id) {
+      toast.error(receivedPlant ? `This PO is for delivery to ${poPlant.name}.` : 'Select the plant where the material was received.')
+      return
+    }
+
     if (inwardItems.length === 0) {
       toast.error('Please add at least one item to inward')
       return
@@ -352,6 +366,8 @@ export default function Purchases() {
     try {
       const payload: purchase_create_payload = {
         supplier_id: Number(selectedSupplierId),
+        po_id: linked ? Number(selectedPOId) : undefined,
+        plant_id: linked && receivedPlant ? Number(receivedPlant) : undefined,
         outlet_id: selectedOutletId ? Number(selectedOutletId) : undefined,
         invoice_no: cleanInvoice,
         invoice_date: invoiceDate,
@@ -361,6 +377,7 @@ export default function Purchases() {
         notes: inwardNotes.trim() || undefined,
         items: inwardItems.map(it => ({
           product_id: it.product_id,
+          po_item_id: linked ? it.po_item_id : undefined,
           item_code: it.item_code,
           qty: Number(it.qty),
           pcs: Number(it.pcs || 0),
@@ -664,6 +681,8 @@ export default function Purchases() {
                       const newSid = e.target.value ? Number(e.target.value) : ''
                       set_selectedSupplierId(newSid)
                       set_selectedPOId('')
+                      set_poPlant(null)
+                      set_selectedPOId('')
                       if (invoiceNo.trim() && newSid) {
                         handleCheckInvoice(invoiceNo, newSid)
                       }
@@ -701,6 +720,18 @@ export default function Purchases() {
                     ))}
                   </select>
                 </div>
+
+                {poPlant && !!selectedPOId && (
+                  <div className="lg:col-span-4">
+                    <label className="block font-semibold text-slate-700 mb-1">Received at plant <span className="text-red-500">*</span></label>
+                    <select value={receivedPlant} onChange={e => set_receivedPlant(e.target.value)}
+                      className="bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs mr-3">
+                      <option value="">— Select plant —</option>
+                      {plants.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                    <span className={receivedPlant && Number(receivedPlant) !== poPlant.id ? 'text-red-600 font-semibold' : 'text-slate-500'}>PO is for delivery to {poPlant.name}</span>
+                  </div>
+                )}
 
                 {/* Invoice No */}
                 <div>

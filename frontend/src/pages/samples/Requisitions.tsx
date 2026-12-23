@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { usePlants } from '../purchases/poFlow';
 import { toast } from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api/axios';
@@ -121,6 +122,8 @@ export function PrForm({ initial, onClose, onDone }: { initial: any; onClose: ()
 function PrDetail({ id, onClose, onChange, onEdit }: { id: number; onClose: () => void; onChange: () => void; onEdit: (r: any) => void }) {
   const [r, setR] = useState<any>(null);
   const [note, setNote] = useState('');
+  const [plant, setPlant] = useState('');
+  const [plants] = usePlants();
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   const load = () => api.get(`/requisitions/${id}`).then((x) => setR(x.data)).catch((e) => { err(e); onClose(); });
@@ -154,7 +157,10 @@ function PrDetail({ id, onClose, onChange, onEdit }: { id: number; onClose: () =
           <button className={btnSec} disabled={busy || !note.trim()} onClick={() => run(api.post(`/requisitions/${id}/approve`, { approve: false, remarks: note }), () => 'Rejected')}>Reject</button>
           <button className={btnPri} disabled={busy} onClick={() => run(api.post(`/requisitions/${id}/approve`, { approve: true, remarks: note || null }), (d) => d.status === 'APPROVED' ? 'Fully approved' : 'Approved, moved to next level')}>Approve</button>
         </>}
-        {r.status === 'APPROVED' && <button className={btnPri} disabled={busy} onClick={() => run(api.post(`/purchases/po/from-pr/${id}`), (d) => `${d.po_no} created, waiting for PO approval`)}>Create Purchase Order</button>}
+        {r.status === 'APPROVED' && <>
+          <select className={`${inp} !w-44`} value={plant} onChange={(e) => setPlant(e.target.value)}><option value="">Delivery plant…</option>{plants.filter((p) => p.is_active).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+          <button className={btnPri} disabled={busy || !plant} onClick={() => run(api.post(`/purchases/po/from-pr/${id}`, { plant_id: Number(plant) }), (d) => `${d.po_no} created, waiting for PO approval`)}>Create Purchase Order</button>
+        </>}
         {r.po_id && <button className={btnSec} onClick={() => navigate(`/purchases/po/${r.po_id}`)}>Open PO</button>}
       </div>
       <h4 className="font-semibold text-sm text-slate-800 mt-5 mb-2">History</h4>

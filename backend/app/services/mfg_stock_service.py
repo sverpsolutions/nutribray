@@ -104,6 +104,10 @@ async def post(db: AsyncSession, *, txn_type: str, product_id: int, qty_base: De
                qty_entered=None, ref_type: Optional[str] = None, ref_id: Optional[int] = None, ref_no: Optional[str] = None,
                remarks: Optional[str] = None, request_key: Optional[str] = None, doc_no: Optional[str] = None,
                reversal_of: Optional[int] = None) -> dict:
+    # sample / pilot stock stays put until QC consumes or releases it (a posted movement can still be reversed)
+    if from_store and txn_type not in ("TRIAL_CONSUME", "TRIAL_RELEASE", "REVERSAL") and (await db.execute(
+            text("SELECT kind FROM mfg_stores WHERE id = :s"), {"s": from_store})).scalar() == "TRIAL":
+        raise HTTPException(400, "Sample / pilot lot stock can only be used or released by QC from its purchase order.")
     q = d(qty_base)
     if q <= 0:
         raise HTTPException(400, "Quantity must be more than zero.")
