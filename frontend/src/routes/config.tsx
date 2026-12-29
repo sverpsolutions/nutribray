@@ -141,6 +141,7 @@ import MfgCustomerOrders from '../pages/manufacturing/MfgCustomerOrders';
 import MfgPlantDashboard from '../pages/manufacturing/MfgPlantDashboard';
 import MfgPlanning from '../pages/manufacturing/MfgPlanning';
 import MfgStockTake from '../pages/manufacturing/MfgStockTake';
+import StoreDesk from '../pages/store/StoreDesk';
 import MfgStockReport from '../pages/manufacturing/MfgStockReport';
 import Approvals from '../pages/retail/Approvals';
 import ExpiryControl from '../pages/retail/Expiry';
@@ -325,6 +326,7 @@ export const APP_ROUTES: RouteConfig[] = [
   { id: '1414', path: '/manufacturing/plant', component: MfgPlantDashboard, title: 'Plant Dashboard' },
   { id: '1417', path: '/manufacturing/stock-report', component: MfgStockReport, title: 'Stock Report' },
   { id: '1416', path: '/manufacturing/stock-take', component: MfgStockTake, title: 'Stock Take' },
+  { id: '1417', path: '/manufacturing/store-desk', component: StoreDesk, title: 'Store Desk' },
   { id: '1415', path: '/manufacturing/material-planning', component: MfgPlanning, title: 'Material Planning' },
   { id: '1501', path: '/approvals', component: Approvals, title: 'Approvals' },
   { id: '1502', path: '/inventory/expiry-control', component: ExpiryControl, title: 'Expiry Control' },

@@ -4,8 +4,11 @@ Plant stock is counted once: every unit sits in exactly one mfg store, and store
 QC hold / rejected / damaged / dispatch) instead of being added together. The search box filters customer, brand,
 item, batch, job and order numbers.
 """
+from datetime import date
+
 from app.core import access
 from app.routers.report_engine import REPORTS, F, _rows, col, report
+from app.services.mfg_stock_service import RATE_SQL
 
 G_INV, G_PRN, G_PRD, G_DMG, G_FG = ("Manufacturing · Plant Stock", "Manufacturing · Printing", "Manufacturing · Production",
                                     "Manufacturing · Damage & Quality", "Manufacturing · Finished Goods & Dispatch")
@@ -15,7 +18,7 @@ UPC = """LEFT JOIN LATERAL (SELECT COALESCE((SELECT s.units_per_carton FROM mfg_
             AND s.status = 'APPROVED' ORDER BY s.revision DESC LIMIT 1),
         (SELECT NULLIF(pk.total_units_per_carton, 0) FROM item_packaging_master pk WHERE pk.product_id = {p} AND pk.is_active LIMIT 1), 1) AS upc) u ON TRUE"""
 CLASS = """CASE WHEN st.kind = 'QC' THEN 'QC hold' WHEN st.kind = 'REJECTED' THEN 'Rejected' WHEN st.kind = 'SCRAP' THEN 'Damaged / scrap'
-    WHEN st.kind = 'DISPATCH' THEN 'With billing / dispatch' WHEN st.is_wip THEN 'Work in progress' WHEN st.usable THEN 'Available' ELSE 'Blocked' END"""
+    WHEN st.kind = 'DISPATCH' THEN 'With billing / dispatch' WHEN st.kind = 'IN_TRANSIT' THEN 'In transit' WHEN st.is_wip THEN 'Work in progress' WHEN st.usable THEN 'Available' ELSE 'Blocked' END"""
 CTN = [col("cartons", "Cartons", "qty"), col("loose", "Loose", "qty"), col("upc", "Per carton", "num")]
 
 
@@ -37,16 +40,19 @@ def _cartons(rows, qty="qty"):
 async def mfg_store_stock(db, f: F):
     rows = await _rows(db, f"""SELECT st.code AS store, st.name AS store_name, {CLASS} AS status, p.item_code, p.name AS item, b.name AS brand,
         m.batch_no, m.qty, COALESCE(r.res, 0) AS reserved,
-        CASE WHEN st.usable AND NOT st.is_wip THEN m.qty - COALESCE(r.res, 0) ELSE 0 END AS available, u.upc
+        CASE WHEN st.usable AND NOT st.is_wip THEN m.qty - COALESCE(r.res, 0) ELSE 0 END AS available, u.upc,
+        bd.expiry_date, {RATE_SQL} AS rate, m.qty * {RATE_SQL} AS value
         FROM mfg_stock m JOIN mfg_stores st ON st.id = m.store_id JOIN products p ON p.id = m.product_id LEFT JOIN mfg_brands b ON b.id = m.brand_id
         LEFT JOIN (SELECT store_id, product_id, batch_no, brand_id, SUM(qty) AS res FROM mfg_fg_reservations GROUP BY 1, 2, 3, 4) r
           ON r.store_id = m.store_id AND r.product_id = m.product_id AND r.batch_no = m.batch_no AND r.brand_id = m.brand_id
         {UPC.format(p='m.product_id', b='m.brand_id')}
+        LEFT JOIN mfg_batch_dates bd ON bd.product_id = m.product_id AND bd.batch_no = m.batch_no
         WHERE m.qty <> 0 AND (:q = '%%' OR p.name ILIKE :q OR p.item_code ILIKE :q OR b.name ILIKE :q OR m.batch_no ILIKE :q)
         ORDER BY st.sort, p.name, m.batch_no""", _q(f))
     return {"columns": [col("store", "Store"), col("store_name", "Department"), col("status", "Stock status"), col("item_code", "Code"),
                         col("item", "Item"), col("brand", "Brand / customer"), col("batch_no", "Batch"), col("qty", "Physical", "qty"),
-                        col("reserved", "Reserved", "qty"), col("available", "Available", "qty"), *CTN], "rows": _cartons(rows)}
+                        col("reserved", "Reserved", "qty"), col("available", "Available", "qty"), *CTN, col("expiry_date", "Expiry", "date"),
+                        col("rate", "Avg rate", "money"), col("value", "Value", "money")], "rows": _cartons(rows)}
 
 
 @report("mfg_item_stock", "Item-wise plant stock by status (no double counting)", G_INV, M, ("search",))
@@ -55,7 +61,7 @@ async def mfg_item_stock(db, f: F):
         SUM(m.qty) FILTER (WHERE st.usable AND NOT st.is_wip) AS available, SUM(m.qty) FILTER (WHERE st.is_wip) AS wip,
         SUM(m.qty) FILTER (WHERE st.kind = 'QC') AS qc_hold, SUM(m.qty) FILTER (WHERE st.kind = 'REJECTED') AS rejected,
         SUM(m.qty) FILTER (WHERE st.kind = 'SCRAP') AS damaged, SUM(m.qty) FILTER (WHERE st.kind = 'DISPATCH') AS dispatch,
-        SUM(m.qty) AS qty, SUM(m.qty * COALESCE(p.cost_price, 0)) AS value, MAX(u.upc) AS upc
+        SUM(m.qty) AS qty, SUM(m.qty * {RATE_SQL}) AS value, MAX(u.upc) AS upc
         FROM mfg_stock m JOIN mfg_stores st ON st.id = m.store_id JOIN products p ON p.id = m.product_id LEFT JOIN mfg_brands b ON b.id = m.brand_id
         {UPC.format(p='m.product_id', b='m.brand_id')}
         WHERE m.qty <> 0 AND (:q = '%%' OR p.name ILIKE :q OR p.item_code ILIKE :q OR b.name ILIKE :q)
@@ -90,7 +96,7 @@ async def mfg_stock_ledger(db, f: F):
         CASE WHEN t.to_store_id IS NOT NULL AND t.from_store_id IS NULL THEN t.qty END AS qty_in,
         CASE WHEN t.from_store_id IS NOT NULL AND t.to_store_id IS NULL THEN t.qty END AS qty_out,
         CASE WHEN t.from_store_id IS NOT NULL AND t.to_store_id IS NOT NULL THEN t.qty END AS moved,
-        UPPER(COALESCE(p.unit, 'PCS')) AS unit, t.ref_no, us.name AS user_name, rv.doc_no AS reversal_of
+        UPPER(COALESCE(p.unit, 'PCS')) AS unit, t.rate, t.value, t.ref_no, us.name AS user_name, rv.doc_no AS reversal_of
         FROM mfg_stock_txns t JOIN products p ON p.id = t.product_id LEFT JOIN mfg_brands b ON b.id = t.brand_id
         LEFT JOIN mfg_stores fs ON fs.id = t.from_store_id LEFT JOIN mfg_stores ts ON ts.id = t.to_store_id
         LEFT JOIN users us ON us.id = t.posted_by LEFT JOIN mfg_stock_txns rv ON rv.id = t.reversal_of
@@ -100,7 +106,7 @@ async def mfg_stock_ledger(db, f: F):
     return {"columns": [col("posted", "Posted"), col("doc_no", "Doc"), col("txn_type", "Type"), col("item_code", "Code"), col("item", "Item"),
                         col("brand", "Brand"), col("batch_no", "Batch"), col("from_store", "From"), col("to_store", "To"),
                         col("qty_in", "In", "qty"), col("qty_out", "Out", "qty"), col("moved", "Transfer", "qty"), col("unit", "Base unit"),
-                        col("ref_no", "Reference"), col("user_name", "User"), col("reversal_of", "Reversal of")], "rows": rows}
+                        col("rate", "Rate", "money"), col("value", "Value", "money"), col("ref_no", "Reference"), col("user_name", "User"), col("reversal_of", "Reversal of")], "rows": rows}
 
 
 # ── B. printing ───────────────────────────────────────────────────────────────
@@ -475,3 +481,133 @@ async def mfg_variance(db, f: F):
 
 
 access.register_paths({"/reports/x/mfg_shortage": M, "/reports/x/mfg_variance": M})
+
+
+# ── G. store follow-up and analysis ───────────────────────────────────────────
+G_STORE = "Manufacturing · Store follow-up"
+_LIKE = "(:q = '%%' OR p.name ILIKE :q OR p.item_code ILIKE :q)"
+# stock that left the plant for use (not transfers, returns to vendor or stock corrections)
+_USED = """t.to_store_id IS NULL AND t.reversal_of IS NULL AND NOT EXISTS (SELECT 1 FROM mfg_stock_txns z WHERE z.reversal_of = t.id)
+    AND t.txn_type IN ('CONSUME', 'PRINT_CONVERT', 'PRINT_LOSS', 'DISPATCH', 'MAINTENANCE_ISSUE', 'GENERAL_ISSUE', 'SAMPLE_ISSUE', 'QC_SAMPLE')"""
+# one row per item in stock: quantity, value, last use and how old the stock is
+_HELD = f"""SELECT p.id, p.item_code, p.name AS item, UPPER(COALESCE(p.unit, 'PCS')) AS unit, SUM(m.qty) AS qty, SUM(m.qty * {RATE_SQL}) AS value,
+    SUM(m.qty * (CURRENT_DATE - COALESCE((SELECT CAST(MIN(t.posted_at) AS date) FROM mfg_stock_txns t WHERE t.product_id = m.product_id
+        AND t.batch_no = m.batch_no AND t.to_store_id IS NOT NULL), CURRENT_DATE))) / NULLIF(SUM(m.qty), 0) AS age,
+    (SELECT CAST(MAX(t.posted_at) AS date) FROM mfg_stock_txns t WHERE t.product_id = p.id AND {_USED}) AS last_used
+    FROM mfg_stock m JOIN mfg_stores st ON st.id = m.store_id JOIN products p ON p.id = m.product_id
+    WHERE m.qty > 0 AND {_LIKE} GROUP BY p.id"""
+_ITEM = [col("item_code", "Code"), col("item", "Item"), col("unit", "Unit")]
+
+
+@report("mfg_pending_indent", "Pending department indents", G_STORE, M, ("search",))
+async def mfg_pending_indent(db, f: F):
+    rows = await _rows(db, f"""SELECT h.pr_no, h.pr_date, d.name AS department, h.required_date, i.name AS item, i.uom, i.qty, i.issued_qty,
+        COALESCE(o.ordered, 0) AS ordered, i.qty - i.issued_qty AS to_issue, h.status
+        FROM pr_items i JOIN pr_headers h ON h.id = i.pr_id JOIN mfg_stores d ON d.id = h.store_id LEFT JOIN products p ON p.id = i.product_id
+        LEFT JOIN (SELECT x.pr_item_id, SUM(x.order_qty) AS ordered FROM po_items x JOIN po_headers y ON y.id = x.po_id
+                   WHERE y.status <> 'cancelled' GROUP BY 1) o ON o.pr_item_id = i.id
+        WHERE h.status <> 'REJECTED' AND i.qty > i.issued_qty AND (:q = '%%' OR i.name ILIKE :q OR h.pr_no ILIKE :q OR d.name ILIKE :q)
+        ORDER BY h.required_date NULLS LAST, h.id""", _q(f))
+    return {"columns": [col("pr_no", "Indent"), col("pr_date", "Date", "date"), col("department", "Department"), col("required_date", "Needed by", "date"),
+                        col("item", "Item"), col("uom", "Unit"), col("qty", "Asked", "qty"), col("issued_qty", "Issued", "qty"),
+                        col("ordered", "On PO", "qty"), col("to_issue", "To issue", "qty"), col("status", "Status")], "rows": rows}
+
+
+@report("mfg_pending_po", "Pending purchase orders (not fully received)", G_STORE, M, ("search",))
+async def mfg_pending_po(db, f: F):
+    rows = await _rows(db, f"""SELECT h.po_no, h.po_date, h.expected_date, s.name AS supplier, p.item_code, p.name AS item,
+        i.order_qty AS ordered, i.received_qty AS received, i.order_qty - i.received_qty AS pending, h.status
+        FROM po_items i JOIN po_headers h ON h.id = i.po_id JOIN products p ON p.id = i.product_id LEFT JOIN suppliers s ON s.id = h.supplier_id
+        WHERE h.status IN ('approved', 'partial') AND i.order_qty > i.received_qty
+          AND (:q = '%%' OR p.name ILIKE :q OR h.po_no ILIKE :q OR s.name ILIKE :q) ORDER BY h.expected_date NULLS LAST, h.id""", _q(f))
+    return {"columns": [col("po_no", "PO"), col("po_date", "Date", "date"), col("expected_date", "Expected", "date"), col("supplier", "Supplier"), *_ITEM[:2],
+                        col("ordered", "Ordered", "qty"), col("received", "Received", "qty"), col("pending", "Pending", "qty"), col("status", "Status")], "rows": rows}
+
+
+@report("mfg_pending_qc", "Material waiting for QC / on hold", G_STORE, M, ("search",))
+async def mfg_pending_qc(db, f: F):
+    rows = await _rows(db, f"""SELECT g.purchase_no, g.invoice_no, g.invoice_date, s.name AS supplier, p.item_code, p.name AS item, i.batch_no, i.unit,
+        i.qty + COALESCE(i.free_qty, 0) AS received, i.accepted_qty, i.rejected_qty,
+        i.qty + COALESCE(i.free_qty, 0) - i.accepted_qty - i.rejected_qty - i.sample_qty AS waiting
+        FROM unit_wise_purchase_items i JOIN unit_wise_purchases g ON g.id = i.purchase_id JOIN products p ON p.id = i.product_id
+        LEFT JOIN suppliers s ON s.id = g.supplier_id WHERE g.status <> 'draft' AND i.qc_status = 'PENDING'
+          AND (:q = '%%' OR p.name ILIKE :q OR g.purchase_no ILIKE :q OR s.name ILIKE :q) ORDER BY g.id""", _q(f))
+    return {"columns": [col("purchase_no", "GRN"), col("invoice_no", "Invoice"), col("invoice_date", "Date", "date"), col("supplier", "Supplier"), *_ITEM[:2],
+                        col("batch_no", "Batch"), col("unit", "Unit"), col("received", "Received", "qty"), col("accepted_qty", "Accepted", "qty"),
+                        col("rejected_qty", "Rejected", "qty"), col("waiting", "Waiting", "qty")], "rows": rows}
+
+
+@report("mfg_purchase_returns", "Purchase return register", G_STORE, M, ("date", "search"))
+async def mfg_purchase_returns(db, f: F):
+    rows = await _rows(db, """SELECT r.prn_no, r.return_date, r.ref_purchase_no, s.name AS supplier, i.item_code, i.name AS item, i.unit, i.qty,
+        i.price, i.taxable_amt, r.reason, r.status
+        FROM unit_wise_purchase_return_items i JOIN unit_wise_purchase_returns r ON r.id = i.prn_id LEFT JOIN suppliers s ON s.id = r.supplier_id
+        WHERE r.return_date BETWEEN :fd AND :td AND (:q = '%%' OR i.name ILIKE :q OR r.prn_no ILIKE :q OR s.name ILIKE :q) ORDER BY r.id, i.id""", _q(f))
+    return {"columns": [col("prn_no", "Debit note"), col("return_date", "Date", "date"), col("ref_purchase_no", "GRN"), col("supplier", "Supplier"), *_ITEM,
+                        col("qty", "Qty", "qty"), col("price", "Rate", "money"), col("taxable_amt", "Value", "money"), col("reason", "Reason"),
+                        col("status", "Status")], "rows": rows}
+
+
+@report("mfg_expiry", "Plant stock expiry", G_STORE, M, ("search",), note="Expired and soonest to expire first.")
+async def mfg_expiry(db, f: F):
+    rows = await _rows(db, f"""SELECT st.name AS store, p.item_code, p.name AS item, UPPER(COALESCE(p.unit, 'PCS')) AS unit, m.batch_no, m.qty,
+        d.expiry_date, d.expiry_date - CURRENT_DATE AS days_left, m.qty * {RATE_SQL} AS value
+        FROM mfg_stock m JOIN mfg_stores st ON st.id = m.store_id JOIN products p ON p.id = m.product_id
+        JOIN mfg_batch_dates d ON d.product_id = m.product_id AND d.batch_no = m.batch_no AND d.expiry_date IS NOT NULL
+        WHERE m.qty > 0 AND {_LIKE} ORDER BY d.expiry_date, p.name""", _q(f))
+    return {"columns": [col("store", "Store"), *_ITEM, col("batch_no", "Batch"), col("qty", "Qty", "qty"), col("expiry_date", "Expiry", "date"),
+                        col("days_left", "Days left", "num"), col("value", "Value", "money")], "rows": rows}
+
+
+@report("mfg_reorder", "Low stock and reorder", G_STORE, M, ("search",), note="Items at or below the reorder level (or minimum stock) set in Item Master.")
+async def mfg_reorder(db, f: F):
+    rows = await _rows(db, f"""SELECT p.item_code, p.name AS item, UPPER(COALESCE(p.unit, 'PCS')) AS unit, COALESCE(x.qty, 0) AS qty,
+        p.min_stock, p.reorder_level, p.max_stock_level, COALESCE(o.on_po, 0) AS on_po,
+        GREATEST(COALESCE(NULLIF(p.max_stock_level, 0), NULLIF(p.reorder_level, 0), p.min_stock) - COALESCE(x.qty, 0) - COALESCE(o.on_po, 0), 0) AS suggest
+        FROM products p
+        LEFT JOIN (SELECT m.product_id, SUM(m.qty) AS qty FROM mfg_stock m JOIN mfg_stores st ON st.id = m.store_id
+                   WHERE st.usable AND NOT st.is_wip GROUP BY 1) x ON x.product_id = p.id
+        LEFT JOIN (SELECT i.product_id, SUM(i.order_qty - i.received_qty) AS on_po FROM po_items i JOIN po_headers h ON h.id = i.po_id
+                   WHERE h.status IN ('approved', 'partial') AND i.order_qty > i.received_qty GROUP BY 1) o ON o.product_id = p.id
+        WHERE COALESCE(NULLIF(p.reorder_level, 0), p.min_stock) > 0 AND COALESCE(x.qty, 0) <= COALESCE(NULLIF(p.reorder_level, 0), p.min_stock)
+          AND {_LIKE} ORDER BY p.name""", _q(f))
+    return {"columns": [*_ITEM, col("qty", "Available", "qty"), col("min_stock", "Min", "qty"), col("reorder_level", "Reorder at", "qty"),
+                        col("max_stock_level", "Max", "qty"), col("on_po", "On PO", "qty"), col("suggest", "Suggested order", "qty")], "rows": rows}
+
+
+@report("mfg_consumption", "Consumption by department and item", G_STORE, M, ("date", "search"))
+async def mfg_consumption(db, f: F):
+    rows = await _rows(db, f"""SELECT st.name AS store, t.txn_type, p.item_code, p.name AS item, UPPER(COALESCE(p.unit, 'PCS')) AS unit,
+        SUM(t.qty) AS qty, SUM(t.value) AS value
+        FROM mfg_stock_txns t JOIN mfg_stores st ON st.id = t.from_store_id JOIN products p ON p.id = t.product_id
+        WHERE {_USED} AND CAST({IST} AS date) BETWEEN :fd AND :td AND {_LIKE}
+        GROUP BY st.name, t.txn_type, p.id ORDER BY st.name, p.name""", _q(f))
+    return {"columns": [col("store", "Store"), col("txn_type", "Used for"), *_ITEM, col("qty", "Qty", "qty"), col("value", "Value", "money")], "rows": rows}
+
+
+@report("mfg_ageing", "Stock ageing and slow-moving", G_STORE, M, ("search",),
+        note="Age is counted from when the batch first entered the plant. Non-moving: not used for 180 days; slow: 90 days.")
+async def mfg_ageing(db, f: F):
+    rows = await _rows(db, _HELD + " ORDER BY age DESC NULLS LAST", _q(f))
+    for r in rows:
+        age = int(r["age"] or 0)
+        idle = (date.today() - r["last_used"]).days if r["last_used"] else age
+        r["age"] = age
+        r["band"] = "0-30" if age <= 30 else "31-60" if age <= 60 else "61-90" if age <= 90 else "91-180" if age <= 180 else "Over 180"
+        r["movement"] = "Non-moving" if idle >= 180 else "Slow" if idle >= 90 else "Moving"
+    return {"columns": [*_ITEM, col("qty", "Qty", "qty"), col("value", "Value", "money"), col("age", "Age (days)", "num"), col("band", "Age band"),
+                        col("last_used", "Last used", "date"), col("movement", "Movement")], "rows": rows}
+
+
+@report("mfg_abc", "ABC analysis by consumption value", G_STORE, M, ("date", "search"),
+        note="A = items making up the first 70% of value used in the period, B = the next 20%, C = the rest.")
+async def mfg_abc(db, f: F):
+    rows = await _rows(db, f"""SELECT p.item_code, p.name AS item, UPPER(COALESCE(p.unit, 'PCS')) AS unit, SUM(t.qty) AS qty, SUM(COALESCE(t.value, 0)) AS value
+        FROM mfg_stock_txns t JOIN products p ON p.id = t.product_id
+        WHERE {_USED} AND CAST({IST} AS date) BETWEEN :fd AND :td AND {_LIKE} GROUP BY p.id ORDER BY value DESC""", _q(f))
+    total, run = sum(r["value"] for r in rows) or 1, 0
+    for r in rows:
+        r["class"] = "A" if run < total * 0.7 else "B" if run < total * 0.9 else "C"
+        run += r["value"]
+        r["share"] = round(r["value"] * 100 / total, 1)
+    return {"columns": [*_ITEM, col("qty", "Used", "qty"), col("value", "Value", "money"), col("share", "Share %", "pct"), col("class", "Class")], "rows": rows}

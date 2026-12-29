@@ -49,10 +49,11 @@ export default function MfgIncomingQc({ released = false }: { released?: boolean
 }
 
 function Decide({ line, stores, onClose, onDone }: { line: any; stores: any[]; onClose: () => void; onDone: () => void }) {
-  const received = Number(line.received);
+  // what is still waiting: part of a line can be decided now and the rest held
+  const received = +(Number(line.received) - Number(line.accepted_qty || 0) - Number(line.rejected_qty || 0) - Number(line.sample_qty || 0)).toFixed(3);
   const guess = stores.find((s) => s.kind === (line.item_type === 'PM' ? 'PACKAGING' : 'RAW')) || stores[0];
   const [f, setF] = useState({ accepted_qty: String(received), rejected_qty: '0', to_store_id: guess ? String(guess.id) : '',
-    inspection_no: '', supplier_lot_no: line.batch_no || '', coa_ref: '', remarks: '' });
+    sample_qty: '', inspection_no: '', supplier_lot_no: line.batch_no || '', coa_ref: '', remarks: '' });
   const [busy, setBusy] = useState(false);
   const [rows, setRows] = useState<Row[]>([]);
   const [t, setT] = useState({ actual: '', min: line.min_c ?? '', max: line.max_c ?? '' });
@@ -61,18 +62,18 @@ function Decide({ line, stores, onClose, onDone }: { line: any; stores: any[]; o
   const tempFail = t.actual !== '' && ((t.min !== '' && Number(t.actual) < Number(t.min)) || (t.max !== '' && Number(t.actual) > Number(t.max)));
   const failed = tempFail || rows.some((r) => (autoResult(r) || r.result) === 'FAIL');
   const set = (k: string, v: string) => setF((o) => {
-    const n = { ...o, [k]: v };   // keep accepted + rejected = received
-    if (k === 'accepted_qty') n.rejected_qty = String(+(received - Number(v || 0)).toFixed(3));
-    if (k === 'rejected_qty') n.accepted_qty = String(+(received - Number(v || 0)).toFixed(3));
+    const n = { ...o, [k]: v };
+    if (k === 'rejected_qty') n.accepted_qty = String(+(received - Number(v || 0) - Number(o.sample_qty || 0)).toFixed(3));
     return n;
   });
-  const acc = Number(f.accepted_qty || 0), rej = Number(f.rejected_qty || 0);
-  const bad = acc < 0 || rej < 0 || Math.abs(acc + rej - received) > 0.0005 || f.remarks.trim().length < 3 || (acc > 0 && !f.to_store_id) || (configured && t.actual === '') || !rowsReady(rows);
+  const acc = Number(f.accepted_qty || 0), rej = Number(f.rejected_qty || 0), smp = Number(f.sample_qty || 0);
+  const hold = +(received - acc - rej - smp).toFixed(3);
+  const bad = acc < 0 || rej < 0 || smp < 0 || hold < 0 || acc + rej + smp <= 0 || f.remarks.trim().length < 3 || (acc > 0 && !f.to_store_id) || (configured && t.actual === '') || !rowsReady(rows);
   const save = async () => {
     setBusy(true);
     try {
       const attachment = photo ? await upload('/samples/qc/files', photo) : null;
-      const r = await api.post(`/manufacturing/qc/incoming/${line.id}`, { ...f, accepted_qty: acc, rejected_qty: rej, to_store_id: f.to_store_id ? Number(f.to_store_id) : null,
+      const r = await api.post(`/manufacturing/qc/incoming/${line.id}`, { ...f, accepted_qty: acc, rejected_qty: rej, sample_qty: smp, to_store_id: f.to_store_id ? Number(f.to_store_id) : null,
         temperature_c: t.actual === '' ? null : Number(t.actual), min_c: t.min === '' ? null : Number(t.min), max_c: t.max === '' ? null : Number(t.max),
         results: rowsBody(rows), attachment });
       toast.success(`${r.data.doc_no}: ${r.data.qc_status.toLowerCase()}`);
@@ -82,11 +83,13 @@ function Decide({ line, stores, onClose, onDone }: { line: any; stores: any[]; o
   return (
     <Modal open onClose={onClose} title={`QC · ${line.purchase_no} · ${line.item}`} width="full">
       <div className="text-sm text-slate-600 mb-3">
-        {line.supplier} · invoice {line.invoice_no} · batch {line.batch_no || '—'} · received <b>{fmt(received)} {line.unit}</b>
+        {line.supplier} · invoice {line.invoice_no} · batch {line.batch_no || '—'} · waiting for QC <b>{fmt(received)} {line.unit}</b>
       </div>
       <div className="grid grid-cols-2 gap-3">
         <L label={`Accepted (${line.unit})`}><input type="number" min={0} step="any" className={inp} value={f.accepted_qty} onChange={(e) => set('accepted_qty', e.target.value)} /></L>
         <L label={`Rejected (${line.unit})`}><input type="number" min={0} step="any" className={inp} value={f.rejected_qty} onChange={(e) => set('rejected_qty', e.target.value)} /></L>
+        <L label={`Sample used in testing (${line.unit})`}><input type="number" min={0} step="any" className={inp} value={f.sample_qty} onChange={(e) => set('sample_qty', e.target.value)} /></L>
+        <L label={`Stays on hold (${line.unit})`}><div className={`py-1.5 text-sm font-semibold ${hold < 0 ? 'text-[var(--st-bad)]' : ''}`}>{fmt(hold)}</div></L>
         <L label="Accepted material goes to">
           <select className={inp} value={f.to_store_id} onChange={(e) => set('to_store_id', e.target.value)} disabled={acc <= 0}>
             {stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
@@ -114,7 +117,7 @@ function Decide({ line, stores, onClose, onDone }: { line: any; stores: any[]; o
       {rej > 0 && <p className="text-xs text-[var(--st-bad)] mt-2">{fmt(rej)} {line.unit} goes to the Rejected Material store. Return it from Store → Rejected (Return to vendor).</p>}
       <div className="flex justify-end gap-2 mt-4">
         <button className={btnSec} onClick={onClose}>Cancel</button>
-        <button className={btnPri} disabled={bad || busy} onClick={save}>{rej === 0 ? 'Accept' : acc === 0 ? 'Reject all' : 'Save partial'}</button>
+        <button className={btnPri} disabled={bad || busy} onClick={save}>{hold > 0 ? 'Save, hold the rest' : rej === 0 ? 'Accept' : acc === 0 ? 'Reject all' : 'Save partial'}</button>
       </div>
     </Modal>
   );

@@ -1169,10 +1169,15 @@ async def create_purchase(
                 if not pi or pi.product_id != it.product_id:
                     raise HTTPException(400, f"Item #{it.product_id} is not part of PO {po_h.po_no}.")
                 po_recv[pi.id] = po_recv.get(pi.id, Decimal("0")) + Decimal(str(it.qty or 0))
+            from app.routers.store_desk import excess_pct
+            pct = await excess_pct(db)
             for pid, q in po_recv.items():
                 pi = po_map[pid]
                 pending = _po_ordered(pi) - Decimal(str(pi.received_qty or 0))
-                if q > pending:
+                if pending > 0 and pending < q <= pending * (1 + pct / 100):
+                    if user.role not in ("admin", "superadmin", "manager"):
+                        raise HTTPException(403, f"Received qty {q} is more than PO pending qty {pending}. A manager must enter this GRN.")
+                elif q > pending:
                     p_obj = prod_map.get(pi.product_id)
                     raise HTTPException(400, f"'{p_obj.name if p_obj else pi.product_id}': received qty {q} is more than PO pending qty {pending}.")
         elif any(it.po_item_id for it in body.items):

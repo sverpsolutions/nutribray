@@ -4,7 +4,7 @@ import { toast } from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api/axios';
 import Modal from '../../components/ui/Modal';
-import { ItemPicker, Table, btnPri, btnSec, err, fmt, inp, printDoc } from '../manufacturing/mfgShared';
+import { ItemPicker, Table, btnPri, btnSec, err, fmt, inp, printDoc, useList } from '../manufacturing/mfgShared';
 import { Head, L, Pill, day, today, upload, when } from './shared';
 
 const blankLine = () => ({ smp_item_id: null as number | null, product_id: null as number | null, product: '', name: '', qty: '', uom: 'KG', rate: '', spec: '' });
@@ -52,11 +52,12 @@ export function PrForm({ initial, onClose, onDone }: { initial: any; onClose: ()
   const [look, setLook] = useState<any>({ suppliers: [], outlets: [], units: [], departments: [] });
   const [h, setH] = useState<any>({
     pr_date: initial.pr_date || today(), department: initial.department || '', outlet_id: initial.outlet_id || '', supplier_id: initial.supplier_id || '',
-    priority: initial.priority || 'NORMAL', required_date: initial.required_date || '', remarks: initial.remarks || '',
+    priority: initial.priority || 'NORMAL', store_id: initial.store_id || '', required_date: initial.required_date || '', remarks: initial.remarks || '',
   });
   const [items, setItems] = useState<any[]>(initial.items.map((i: any) => ({ ...blankLine(), ...i, spec: i.spec || '', product: i.product || '', rate: i.rate || '' })));
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deptStores] = useList<any>('/manufacturing/stores', { for_pick: true });
   useEffect(() => { api.get('/samples/lookups').then((r) => setLook(r.data)).catch(err); }, []);
   const set = (k: string, v: any) => setH({ ...h, [k]: v });
   const setItem = (n: number, patch: any) => setItems((a) => a.map((it, i) => (i === n ? { ...it, ...patch } : it)));
@@ -67,7 +68,7 @@ export function PrForm({ initial, onClose, onDone }: { initial: any; onClose: ()
     try {
       const attachment = file ? await upload('/requisitions/files', file) : initial.attachment || null;
       const body = {
-        ...h, outlet_id: Number(h.outlet_id) || null, supplier_id: Number(h.supplier_id) || null, required_date: h.required_date || null,
+        ...h, outlet_id: Number(h.outlet_id) || null, supplier_id: Number(h.supplier_id) || null, store_id: Number(h.store_id) || null, required_date: h.required_date || null,
         customer_id: initial.customer_id || null, smp_request_id: initial.smp_request_id || null, attachment,
         items: items.map((i) => ({ smp_item_id: i.smp_item_id, product_id: i.product_id, name: i.name.trim(), qty: Number(i.qty), uom: i.uom, rate: Number(i.rate || 0), spec: i.spec || null })),
       };
@@ -87,9 +88,10 @@ export function PrForm({ initial, onClose, onDone }: { initial: any; onClose: ()
       <div className="grid md:grid-cols-4 gap-3">
         <L label="PR date"><input type="date" className={inp} value={h.pr_date} onChange={(e) => set('pr_date', e.target.value)} /></L>
         <L label="Required delivery date"><input type="date" className={inp} value={h.required_date} onChange={(e) => set('required_date', e.target.value)} /></L>
-        <L label="Suggested supplier *"><select className={inp} value={h.supplier_id} onChange={(e) => set('supplier_id', e.target.value)}><option value="">—</option>{look.suppliers.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></L>
+        <L label="Suggested supplier (needed to buy)"><select className={inp} value={h.supplier_id} onChange={(e) => set('supplier_id', e.target.value)}><option value="">—</option>{look.suppliers.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></L>
         <L label="Priority"><select className={inp} value={h.priority} onChange={(e) => set('priority', e.target.value)}>{['LOW', 'NORMAL', 'HIGH', 'URGENT'].map((p) => <option key={p}>{p}</option>)}</select></L>
         <L label="Department"><input list="pr-departments" className={inp} value={h.department} onChange={(e) => set('department', e.target.value)} /></L>
+        <L label="Indent for department store"><select className={inp} value={h.store_id} onChange={(e) => set('store_id', e.target.value)}><option value="">— (purchase only)</option>{deptStores.filter((s) => s.kind !== 'IN_TRANSIT').map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></L>
         <L label="Requesting store"><select className={inp} value={h.outlet_id} onChange={(e) => set('outlet_id', e.target.value)}><option value="">—</option>{look.outlets.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></L>
         <L label="Remarks"><input className={inp} value={h.remarks} onChange={(e) => set('remarks', e.target.value)} /></L>
         <L label="Supporting document"><input type="file" className={inp} onChange={(e) => setFile(e.target.files?.[0] || null)} /></L>
@@ -113,7 +115,7 @@ export function PrForm({ initial, onClose, onDone }: { initial: any; onClose: ()
         <div className="flex-1" /><span className="text-sm">Estimated total <b>{fmt(total)}</b></span>
         <button className={btnSec} onClick={onClose}>Cancel</button>
         <button className={btnSec} disabled={bad || busy} onClick={() => save(false)}>Save draft</button>
-        <button className={btnPri} disabled={bad || busy || !h.supplier_id} onClick={() => save(true)}>Submit for approval</button>
+        <button className={btnPri} disabled={bad || busy || !(h.supplier_id || h.store_id)} onClick={() => save(true)}>Submit for approval</button>
       </div>
     </Modal>
   );
@@ -125,6 +127,10 @@ function PrDetail({ id, onClose, onChange, onEdit }: { id: number; onClose: () =
   const [plant, setPlant] = useState('');
   const [plants] = usePlants();
   const [busy, setBusy] = useState(false);
+  const [supplier, setSupplier] = useState('');
+  const [order, setOrder] = useState<Record<number, string>>({});      // blank = everything pending
+  const [suppliers, setSuppliers] = useState<any[]>([]);
+  useEffect(() => { api.get('/samples/lookups').then((x) => setSuppliers(x.data.suppliers)).catch(err); }, []);
   const navigate = useNavigate();
   const load = () => api.get(`/requisitions/${id}`).then((x) => setR(x.data)).catch((e) => { err(e); onClose(); });
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -147,6 +153,9 @@ function PrDetail({ id, onClose, onChange, onEdit }: { id: number; onClose: () =
       <Table rows={r.items} cols={[
         ['Item', (i) => <>{i.name}<div className="text-[11px] text-slate-500">{i.product || 'not linked to Item Master'}</div></>], ['Qty', (i) => `${i.qty} ${i.uom}`, 'text-right'],
         ['Rate', (i) => fmt(i.rate), 'text-right'], ['Amount', (i) => fmt(i.amount), 'text-right'],
+        ['In stock', (i) => i.available == null ? '—' : fmt(i.available), 'text-right'], ['Issued', (i) => fmt(i.issued_qty), 'text-right'], ['On PO', (i) => fmt(i.ordered_qty), 'text-right'],
+        ['Order now', (i) => ['APPROVED', 'CONVERTED'].includes(r.status) && i.pending > 0
+          ? <input type="number" min={0} max={i.pending} step="any" className={`${inp} !w-24`} placeholder={String(i.pending)} value={order[i.id] ?? ''} onChange={(e) => setOrder({ ...order, [i.id]: e.target.value })} /> : '—', 'text-right'],
         ['Approved specification', (i) => <div className="whitespace-pre-line">{i.spec || '—'}{i.spec_revision ? <div className="text-[11px] text-slate-500">sample revision {i.spec_revision}</div> : null}</div>],
       ]} />
       <div className="border border-slate-200 rounded-lg p-3 mt-4 flex flex-wrap items-end gap-2">
@@ -157,9 +166,11 @@ function PrDetail({ id, onClose, onChange, onEdit }: { id: number; onClose: () =
           <button className={btnSec} disabled={busy || !note.trim()} onClick={() => run(api.post(`/requisitions/${id}/approve`, { approve: false, remarks: note }), () => 'Rejected')}>Reject</button>
           <button className={btnPri} disabled={busy} onClick={() => run(api.post(`/requisitions/${id}/approve`, { approve: true, remarks: note || null }), (d) => d.status === 'APPROVED' ? 'Fully approved' : 'Approved, moved to next level')}>Approve</button>
         </>}
-        {r.status === 'APPROVED' && <>
+        {['APPROVED', 'CONVERTED'].includes(r.status) && r.items.some((i: any) => i.pending > 0) && <>
+          <select className={`${inp} !w-52`} aria-label="Supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)}><option value="">{r.supplier || 'Supplier…'}</option>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
           <select className={`${inp} !w-44`} value={plant} onChange={(e) => setPlant(e.target.value)}><option value="">Delivery plant…</option>{plants.filter((p) => p.is_active).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-          <button className={btnPri} disabled={busy || !plant} onClick={() => run(api.post(`/purchases/po/from-pr/${id}`, { plant_id: Number(plant) }), (d) => `${d.po_no} created, waiting for PO approval`)}>Create Purchase Order</button>
+          <button className={btnPri} disabled={busy || !plant} onClick={() => run(api.post(`/purchases/po/from-pr/${id}`, { plant_id: Number(plant), supplier_id: Number(supplier) || null,
+              lines: r.items.filter((i: any) => i.pending > 0).map((i: any) => ({ pr_item_id: i.id, qty: order[i.id] === undefined || order[i.id] === '' ? i.pending : Number(order[i.id]) })).filter((l: any) => l.qty > 0) }), (d) => `${d.po_no} created, waiting for PO approval`)}>Create Purchase Order</button>
         </>}
         {r.po_id && <button className={btnSec} onClick={() => navigate(`/purchases/po/${r.po_id}`)}>Open PO</button>}
       </div>

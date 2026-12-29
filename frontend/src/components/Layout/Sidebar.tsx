@@ -94,6 +94,7 @@ const ALL_SECTIONS = [
       { label: 'Department Stores', to: '/manufacturing/stores', icon: 'fas fa-warehouse' },
       { label: 'Stock Report', to: '/manufacturing/stock-report', icon: 'fas fa-chart-pie' },
       { label: 'Stock Take', to: '/manufacturing/stock-take', icon: 'fas fa-clipboard-list' },
+      { label: 'Store Desk', to: '/manufacturing/store-desk', icon: 'fas fa-dolly' },
     ],
   },
   {

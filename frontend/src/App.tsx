@@ -134,6 +134,7 @@ import MfgCustomerOrders from './pages/manufacturing/MfgCustomerOrders';
 import MfgPlantDashboard from './pages/manufacturing/MfgPlantDashboard';
 import MfgPlanning from './pages/manufacturing/MfgPlanning';
 import MfgStockTake from './pages/manufacturing/MfgStockTake';
+import StoreDesk from './pages/store/StoreDesk';
 import MfgStockReport from './pages/manufacturing/MfgStockReport';
 import Approvals from './pages/retail/Approvals';
 import ExpiryControl from './pages/retail/Expiry';
@@ -328,6 +329,7 @@ const App = () => {
             <Route path="manufacturing/masters" element={<MfgMasters />} />
             <Route path="manufacturing/stores" element={<MfgStores />} />
             <Route path="manufacturing/stock-take" element={<MfgStockTake />} />
+            <Route path="manufacturing/store-desk" element={<StoreDesk />} />
             <Route path="manufacturing/stock-report" element={<MfgStockReport />} />
             <Route path="manufacturing/printing" element={<MfgPrinting />} />
             <Route path="manufacturing/production" element={<MfgProduction />} />

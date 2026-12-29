@@ -443,10 +443,10 @@ async def store_stock(store_id: Optional[int] = None, brand_id: Optional[int] = 
                       db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     sc = await _scope(db, user)
     _one(sc, store_id)
-    rows = await _rows(db, """SELECT st.code AS store_code, st.name AS store, st.kind, st.usable, st.is_wip, s.store_id,
+    rows = await _rows(db, f"""SELECT st.code AS store_code, st.name AS store, st.kind, st.usable, st.is_wip, s.store_id,
         s.product_id, p.item_code, p.name AS item, UPPER(COALESCE(p.unit, 'PCS')) AS unit, s.batch_no, s.brand_id,
         b.name AS brand, b.code AS brand_code, s.qty, COALESCE(NULLIF(pk.total_units_per_carton, 0), 1) AS units_per_carton,
-        COALESCE(p.cost_price, 0) * s.qty AS value
+        {stk.RATE_SQL} * s.qty AS value
         FROM mfg_stock s JOIN mfg_stores st ON st.id = s.store_id JOIN products p ON p.id = s.product_id
         LEFT JOIN mfg_brands b ON b.id = s.brand_id LEFT JOIN item_packaging_master pk ON pk.product_id = p.id AND pk.is_active
         WHERE (CAST(:s AS INT) IS NULL OR s.store_id = :s) AND (CAST(:a AS INT[]) IS NULL OR s.store_id = ANY(:a)) AND (CAST(:b AS INT) IS NULL OR s.brand_id = :b)
@@ -542,7 +542,7 @@ async def stock_report(store_id: Optional[int] = None, item_type: str = "", sear
     sc = await _scope(db, user)
     _one(sc, store_id)
     rows = await _rows(db, f"""SELECT st.id AS store_id, st.code AS store_code, st.name AS store, st.sort, s.product_id, p.item_type, p.item_code, p.name AS item, p.manufacturer_name AS customer,
-        UPPER(COALESCE(p.unit, 'PCS')) AS unit, s.batch_no, b.name AS brand, s.qty, {_UPC} AS units_per_carton, COALESCE(p.cost_price, 0) * s.qty AS value
+        UPPER(COALESCE(p.unit, 'PCS')) AS unit, s.batch_no, b.name AS brand, s.qty, {_UPC} AS units_per_carton, {stk.RATE_SQL} * s.qty AS value
         FROM mfg_stock s JOIN mfg_stores st ON st.id = s.store_id JOIN products p ON p.id = s.product_id LEFT JOIN mfg_brands b ON b.id = s.brand_id
         WHERE s.qty <> 0 AND (CAST(:s AS INT) IS NULL OR s.store_id = :s) AND (CAST(:a AS INT[]) IS NULL OR s.store_id = ANY(:a))
           AND (:ty = '' OR p.item_type = :ty) AND (:q = '%%' OR p.name ILIKE :q OR p.item_code ILIKE :q OR s.batch_no ILIKE :q OR p.manufacturer_name ILIKE :q)
@@ -651,6 +651,9 @@ async def list_transfers(status: Optional[str] = None, db: AsyncSession = Depend
 async def create_transfer(b: transfer_in, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     if b.from_store_id == b.to_store_id:
         raise HTTPException(400, "Choose two different stores.")
+    if (await db.execute(text("SELECT 1 FROM mfg_stores WHERE kind = 'IN_TRANSIT' AND id IN (:f, :t)"),
+                         {"f": b.from_store_id, "t": b.to_store_id})).first():
+        raise HTTPException(400, "The In Transit store is filled only by transfers between plants.")
     sc = await _scope(db, user)
     if sc is not None and b.from_store_id not in sc:
         raise HTTPException(403, "You can only send stock out of your own department.")
@@ -697,14 +700,36 @@ async def approve_transfer(tid: int, db: AsyncSession = Depends(get_db), user=De
                            user_id=user.user_id, batch_no=ln["batch_no"], brand_id=ln["brand_id"], ref_type="transfer", ref_id=tid,
                            ref_no=t["transfer_no"], doc_no=t["transfer_no"], request_key=f"trf:{tid}:{ln['id']}", remarks="From warehouse")
         lines = []
+    # between two plants the material travels: it waits In Transit until the receiving store confirms it
+    via = (await db.execute(text("""SELECT x.id FROM mfg_stores x, mfg_stores a, mfg_stores b WHERE x.kind = 'IN_TRANSIT'
+        AND a.id = :f AND b.id = :t AND a.plant_id <> b.plant_id"""), {"f": t["from_store_id"], "t": t["to_store_id"]})).scalar()
     for ln in lines:
         await stk.post(db, txn_type="TRANSFER", product_id=ln["product_id"], qty_base=ln["qty"], from_store=t["from_store_id"],
-                       to_store=t["to_store_id"], user_id=user.user_id, batch_no=ln["batch_no"], brand_id=ln["brand_id"],
+                       to_store=via or t["to_store_id"], user_id=user.user_id, batch_no=ln["batch_no"], brand_id=ln["brand_id"],
                        unit_entered=ln["unit_entered"], qty_entered=ln["qty_entered"], ref_type="transfer", ref_id=tid,
                        ref_no=t["transfer_no"], doc_no=t["transfer_no"], request_key=f"trf:{tid}:{ln['id']}")
-    await db.execute(text("UPDATE mfg_transfers SET status = 'APPROVED', approved_by = :u, approved_at = NOW() WHERE id = :i"),
-                     {"u": user.user_id, "i": tid})
-    await _audit(db, user, "approve_transfer", tid, t["transfer_no"], f"Transfer {t['transfer_no']} approved and posted")
+    await db.execute(text("UPDATE mfg_transfers SET status = :s, approved_by = :u, approved_at = NOW() WHERE id = :i"),
+                     {"s": "IN_TRANSIT" if via else "APPROVED", "u": user.user_id, "i": tid})
+    await _audit(db, user, "approve_transfer", tid, t["transfer_no"], f"Transfer {t['transfer_no']} {'dispatched' if via else 'approved and posted'}")
+    await db.commit()
+    return {"success": True, "in_transit": bool(via)}
+
+
+@router.post("/transfers/{tid}/receive")
+async def receive_transfer(tid: int, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
+    t = (await db.execute(text("SELECT * FROM mfg_transfers WHERE id = :i FOR UPDATE"), {"i": tid})).mappings().first()
+    if not t or t["status"] != "IN_TRANSIT":
+        raise HTTPException(400, "This transfer is not in transit.")
+    sc = await _scope(db, user)
+    if sc is not None and t["to_store_id"] not in sc:
+        raise HTTPException(403, "Only the receiving department can confirm the receipt.")
+    via = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'IN_TRANSIT'"))).scalar()
+    for ln in (await db.execute(text("SELECT * FROM mfg_transfer_lines WHERE transfer_id = :i ORDER BY id"), {"i": tid})).mappings().all():
+        await stk.post(db, txn_type="TRANSFER_RECEIPT", product_id=ln["product_id"], qty_base=ln["qty"], from_store=via,
+                       to_store=t["to_store_id"], user_id=user.user_id, batch_no=ln["batch_no"], brand_id=ln["brand_id"],
+                       ref_type="transfer", ref_id=tid, ref_no=t["transfer_no"], doc_no=t["transfer_no"], request_key=f"trfr:{tid}:{ln['id']}")
+    await db.execute(text("UPDATE mfg_transfers SET status = 'APPROVED' WHERE id = :i"), {"i": tid})
+    await _audit(db, user, "receive_transfer", tid, t["transfer_no"], f"Transfer {t['transfer_no']} received")
     await db.commit()
     return {"success": True}
 

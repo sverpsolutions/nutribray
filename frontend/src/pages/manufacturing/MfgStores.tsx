@@ -120,7 +120,8 @@ function Transfers({ stores, allStores, brands }: any) {
       toast.success(`${r.data.transfer_no} sent for approval`); setF(null); setLines([newLine()]); load();
     } catch (e) { err(e); } finally { setBusy(false); }
   };
-  const approve = (t: any) => api.post(`/manufacturing/transfers/${t.id}/approve`).then(() => { toast.success(`${t.transfer_no} approved & posted`); load(); }).catch(err);
+  const approve = (t: any) => api.post(`/manufacturing/transfers/${t.id}/approve`).then((r) => { toast.success(`${t.transfer_no} ${r.data.in_transit ? 'dispatched, now in transit' : 'approved & posted'}`); load(); }).catch(err);
+  const receive = (t: any) => api.post(`/manufacturing/transfers/${t.id}/receive`).then(() => { toast.success(`${t.transfer_no} received`); load(); }).catch(err);
   const print = (t: any) => printDoc(`Stock Transfer Note ${t.transfer_no}`,
     [['Transfer no', t.transfer_no], ['Date', t.requested], ['From (issuing store)', t.from_store], ['To (receiving store)', t.to_store], ['Status', t.status],
      ['Requested by', t.requested_by_name], ['Approved by', t.approved_by_name || '—'], ['Remarks', t.remarks || '—']],
@@ -136,7 +137,7 @@ function Transfers({ stores, allStores, brands }: any) {
     <>
       <div className="flex gap-2 mb-3">
         <select className={`${inp} w-44`} value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All</option>{['PENDING', 'APPROVED', 'REJECTED'].map((s) => <option key={s}>{s}</option>)}
+          <option value="">All</option>{['PENDING', 'IN_TRANSIT', 'APPROVED', 'REJECTED'].map((s) => <option key={s}>{s}</option>)}
         </select>
         <div className="flex-1" />
         <button className={btnPri} onClick={() => setF({ from_store_id: null, to_store_id: null, remarks: '' })}><i className="fas fa-exchange-alt mr-1" />New Transfer</button>
@@ -147,7 +148,7 @@ function Transfers({ stores, allStores, brands }: any) {
         ['Items', (r) => r.lines?.map((l: any) => <div key={l.id} className="text-xs">{l.item}{l.batch_no && ` [${l.batch_no}]`}: <b>{fmt(l.qty)} {l.unit}</b>{l.brand && ` · ${l.brand}`}</div>)],
         ['Requested by', (r) => r.requested_by_name], ['Approved by', (r) => r.approved_by_name || '—'],
         ['Status', (r) => <><Badge s={r.status} />{r.reject_reason && <div className="text-xs text-rose-600">{r.reject_reason}</div>}</>],
-        ['', (r) => <div className="flex gap-1 justify-end"><button className={btnSec} onClick={() => print(r)}><i className="fas fa-print mr-1" />Print</button>{r.status === 'PENDING' && <><button className={btnPri} onClick={() => approve(r)}>Approve</button><button className={btnSec} onClick={() => reject(r)}>Reject</button></>}</div>, 'text-right'],
+        ['', (r) => <div className="flex gap-1 justify-end"><button className={btnSec} onClick={() => print(r)}><i className="fas fa-print mr-1" />Print</button>{r.status === 'PENDING' && <><button className={btnPri} onClick={() => approve(r)}>Approve</button><button className={btnSec} onClick={() => reject(r)}>Reject</button></>}{r.status === 'IN_TRANSIT' && <button className={btnPri} onClick={() => receive(r)}>Confirm receipt</button>}</div>, 'text-right'],
       ]} />
       <Modal open={!!f} onClose={() => setF(null)} title="New department transfer" width="full">
         {f && <div className="space-y-3">

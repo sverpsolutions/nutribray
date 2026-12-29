@@ -166,11 +166,36 @@ Each phase is delivered with its test cases, using the 100 received / 80 accepte
 
 Debit notes for accepted material made before this fix are not corrected: check those items with a stock take. A supplier return entered without a GRN still does not touch plant stores.
 
-## 6. Questions for the store team
+## 6. Decisions from the store team (29 Dec 2026)
 
-1. Do Manesar and Basai hold stock separately? Which stores exist at each?
-2. Is rack / bin tracking needed from the start, or can it follow later?
-3. Should excess receipt be allowed with approval, and up to what tolerance?
-4. Who approves department indents, and are there quantity or amount limits?
-5. Is stock valuation on FIFO cost or weighted average?
-6. Do they have barcode labels and scanners now, or phone cameras only?
+1. Manesar and Basai hold stock separately.
+2. Rack / bin tracking is needed from the start.
+3. Excess receipt: at most 5%, with the limit settable by the user within that.
+4. Indent approval: to be settable by the user (read from the reply; to be confirmed).
+5. Valuation: weighted average.
+6. Mobile phone camera first; hardware scanners only if needed later.
+
+Still needed: which stores exist at Basai, and the rack / shelf / bin codes of each store.
+
+## 7. Progress (29 Dec 2026, built and tested locally, not deployed)
+
+Built:
+
+- Weighted average rate and value per item and plant; batch expiry on plant stock.
+- Department indent: stock visibility, issue from stock (oldest expiry first), partial PO, pending quantities.
+- Excess receipt limit up to 5% (manager or admin only), QC hold quantity, sample quantity.
+- Store Desk: maintenance / general / sample issue slips, returns, adjustments with approval, rack / bin labels, camera barcode scan.
+- Transfer between plants waits In Transit until receipt is confirmed.
+- Reports (Report Center): pending indent, PO and QC, purchase returns, expiry, reorder, consumption, ageing and slow-moving, ABC.
+
+Not built:
+
+- Basai stores and their bin codes (waiting for the list from the store team).
+- Purchase return approval step and return challan.
+- Several indents combined into one PO; partial approval of an indent.
+- Department and reason masters: department stores and fixed reason lists are used instead.
+- Alerts as notifications, and a separate store dashboard (the reports above cover the lists).
+- Job-work charges; job work for items other than tins.
+- Separate phone screens for GRN and QC (the normal screens are used). The camera scan has not been tried on a phone.
+
+Indent approval uses the existing requisition levels: the management amount limit and self-approval rule are settings; the roles per level are fixed.

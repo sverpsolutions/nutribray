@@ -614,7 +614,7 @@ async def _qc_pending(db, outlet_id, product_id) -> Decimal:
 
 
 async def _outlet_to_store(db, user, outlet_id, store_id, product_id, q, unit, qty_entered, batch_no, brand_id, ref_no, doc_no, remarks, kind,
-                           skip_qc_check=False):
+                           skip_qc_check=False, rate=None):
     """Move stock out of an outlet / warehouse (where the GRN put it) into a plant store, so it is never counted twice."""
     if outlet_id:
         have = stk.d((await db.execute(text("SELECT stock_qty FROM outlet_stock WHERE outlet_id = :o AND product_id = :p FOR UPDATE"),
@@ -631,7 +631,7 @@ async def _outlet_to_store(db, user, outlet_id, store_id, product_id, q, unit, q
                               batch_no=batch_no or None)
     await stk.post(db, txn_type="INWARD", product_id=product_id, qty_base=q, from_store=None, to_store=store_id, user_id=user.user_id,
                    batch_no=batch_no or "", brand_id=brand_id or 0, unit_entered=unit, qty_entered=qty_entered, ref_type="outlet",
-                   ref_id=outlet_id, ref_no=ref_no, doc_no=doc_no, remarks=remarks)
+                   ref_id=outlet_id, ref_no=ref_no, doc_no=doc_no, remarks=remarks, rate=rate)
 
 
 async def quarantine_grn(db, purchase_id: int, user):
@@ -641,7 +641,7 @@ async def quarantine_grn(db, purchase_id: int, user):
     if not qc_store:
         return
     lines = (await db.execute(text("""SELECT pi.id, pi.product_id, pi.qty + COALESCE(pi.free_qty, 0) AS q, pi.unit, pi.batch_no,
-        p.outlet_id, p.purchase_no FROM unit_wise_purchase_items pi JOIN unit_wise_purchases p ON p.id = pi.purchase_id
+        pi.taxable_amt, p.outlet_id, p.purchase_no FROM unit_wise_purchase_items pi JOIN unit_wise_purchases p ON p.id = pi.purchase_id
         WHERE p.id = :i AND p.status <> 'draft' AND pi.qc_status = 'PENDING' AND COALESCE(pi.quarantined_qty, 0) = 0 ORDER BY pi.id"""),
         {"i": purchase_id})).all()
     if not lines:
@@ -650,7 +650,8 @@ async def quarantine_grn(db, purchase_id: int, user):
     for ln in lines:
         q = await stk.to_base(db, ln.product_id, ln.q, ln.unit)
         await _outlet_to_store(db, user, ln.outlet_id, qc_store, ln.product_id, q, ln.unit, ln.q, ln.batch_no, 0, ln.purchase_no, no,
-                               "Received, waiting for QC", "QC", skip_qc_check=True)
+                               "Received, waiting for QC", "QC", skip_qc_check=True,
+                               rate=ln.taxable_amt / q if ln.taxable_amt else None)     # GRN price without GST
         await db.execute(text("UPDATE unit_wise_purchase_items SET quarantined_qty = :q WHERE id = :i"), {"q": ln.q, "i": ln.id})
 
 
@@ -679,7 +680,7 @@ async def incoming_qc_list(status: str = "PENDING", db: AsyncSession = Depends(g
     done = status != "PENDING"
     rows = await _rows(db, f"""SELECT pi.id, p.id AS purchase_id, p.purchase_no, p.invoice_no, p.invoice_date, p.outlet_id, s.name AS supplier,
         pi.product_id, pr.name AS item, pr.item_type, pi.unit, pi.qty + COALESCE(pi.free_qty, 0) AS received, pi.batch_no, pi.expiry_date,
-        pi.qc_status, pi.accepted_qty, pi.rejected_qty, pi.inspection_reference, pi.supplier_lot_no, pi.coa_attachment,
+        pi.qc_status, pi.accepted_qty, pi.rejected_qty, pi.sample_qty, pi.inspection_reference, pi.supplier_lot_no, pi.coa_attachment,
         pi.quarantined_qty, t.name AS temperature_category, t.min_c, t.max_c, COALESCE(po.po_type, 'REGULAR') AS po_type, po.po_no
         FROM unit_wise_purchase_items pi JOIN unit_wise_purchases p ON p.id = pi.purchase_id JOIN products pr ON pr.id = pi.product_id
         LEFT JOIN suppliers s ON s.id = p.supplier_id LEFT JOIN po_headers po ON po.id = p.po_id
@@ -695,6 +696,7 @@ async def incoming_qc_list(status: str = "PENDING", db: AsyncSession = Depends(g
 class incoming_qc_in(BaseModel):
     accepted_qty: Decimal = Field(ge=0)
     rejected_qty: Decimal = Field(ge=0)
+    sample_qty: Decimal = Field(Decimal("0"), ge=0)   # used up in testing
     to_store_id: Optional[int] = None
     inspection_no: Optional[str] = Field(None, max_length=50)
     supplier_lot_no: Optional[str] = Field(None, max_length=100)
@@ -718,8 +720,14 @@ async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession =
     if r["qc_status"] != "PENDING":
         raise HTTPException(400, f"QC for this line is already done ({r['qc_status']}).")
     received = stk.d(r["qty"]) + stk.d(r["free_qty"])
-    if b.accepted_qty + b.rejected_qty != received:
-        raise HTTPException(400, f"Accepted + rejected must equal the received quantity {received.normalize():f} {r['unit']}.")
+    quarantined = stk.d(r["quarantined_qty"]) > 0
+    done = stk.d(r["accepted_qty"]) + stk.d(r["rejected_qty"]) + stk.d(r["sample_qty"])
+    now = b.accepted_qty + b.rejected_qty + b.sample_qty
+    hold = received - done - now                        # stays in Quarantine for a later decision
+    if now <= 0 or hold < 0:
+        raise HTTPException(400, f"Accepted + rejected + sample must be within the {(received - done).normalize():f} {r['unit']} waiting for QC.")
+    if not quarantined and (hold or b.sample_qty):
+        raise HTTPException(400, "This older GRN cannot be held or sampled: accept or reject the whole quantity.")
     if b.accepted_qty > 0 and not b.to_store_id:
         raise HTTPException(400, "Choose the store the accepted material goes into.")
     # temperature: the item's configured range wins over anything typed on the screen
@@ -736,7 +744,6 @@ async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession =
                             + ". Reject the material, or ask a manager to accept it with a reason.")
     no = await stk.next_doc(db, "IQC")
     ref = f"{r['purchase_no']} QC {b.inspection_no or no}"
-    quarantined = stk.d(r["quarantined_qty"]) > 0
     qc_store = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'QC' AND is_active ORDER BY id LIMIT 1"))).scalar() if quarantined else None
 
     async def release(store_id, qty, kind, note):
@@ -747,7 +754,8 @@ async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession =
                            unit_entered=r["unit"], qty_entered=qty, ref_type="grn", ref_id=r["purchase_id"], ref_no=ref, doc_no=no, remarks=note)
         else:                  # GRN saved before quarantine posting: still at the outlet
             await _outlet_to_store(db, user, r["outlet_id"], store_id, r["product_id"], q, r["unit"], qty, r["batch_no"], 0,
-                                   ref, no, note, kind, skip_qc_check=True)
+                                   ref, no, note, kind, skip_qc_check=True,
+                                   rate=r["taxable_amt"] / await stk.to_base(db, r["product_id"], received, r["unit"]) if r["taxable_amt"] else None)
 
     if b.accepted_qty > 0:
         kind = (await db.execute(text("SELECT kind FROM mfg_stores WHERE id = :s AND is_active"), {"s": b.to_store_id})).scalar()
@@ -764,10 +772,16 @@ async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession =
         if not rej:
             raise HTTPException(400, "No Rejected Material store is set up.")
         await release(rej, b.rejected_qty, "REJECTED", f"QC rejected: {b.remarks}")
-    status = "ACCEPTED" if b.rejected_qty == 0 else "REJECTED" if b.accepted_qty == 0 else "PARTIAL"
-    await db.execute(text("""UPDATE unit_wise_purchase_items SET qc_status = :st, accepted_qty = :a, rejected_qty = :rj, quarantined_qty = 0,
+    if b.sample_qty > 0:
+        await stk.post(db, txn_type="QC_SAMPLE", product_id=r["product_id"], qty_base=await stk.to_base(db, r["product_id"], b.sample_qty, r["unit"]),
+                       from_store=qc_store, to_store=None, user_id=user.user_id, batch_no=r["batch_no"] or "", unit_entered=r["unit"],
+                       qty_entered=b.sample_qty, ref_type="grn", ref_id=r["purchase_id"], ref_no=ref, doc_no=no, remarks=b.remarks)
+    accepted, rejected = stk.d(r["accepted_qty"]) + b.accepted_qty, stk.d(r["rejected_qty"]) + b.rejected_qty
+    status = "PENDING" if hold else "ACCEPTED" if rejected == 0 else "REJECTED" if accepted == 0 else "PARTIAL"
+    await db.execute(text("""UPDATE unit_wise_purchase_items SET qc_status = CAST(:st AS VARCHAR), accepted_qty = :a, rejected_qty = :rj,
+        sample_qty = sample_qty + :sm, quarantined_qty = CASE WHEN CAST(:st AS VARCHAR) = 'PENDING' THEN quarantined_qty ELSE 0 END,
         inspection_reference = :ins, supplier_lot_no = COALESCE(:lot, supplier_lot_no), coa_attachment = :coa WHERE id = :i"""),
-        {"st": status, "a": b.accepted_qty, "rj": b.rejected_qty, "ins": b.inspection_no or no, "lot": b.supplier_lot_no, "coa": b.coa_ref, "i": item_id})
+        {"st": status, "a": accepted, "rj": rejected, "sm": b.sample_qty, "ins": b.inspection_no or no, "lot": b.supplier_lot_no, "coa": b.coa_ref, "i": item_id})
     if b.temperature_c is not None:
         await db.execute(text("""INSERT INTO temperature_checks (purchase_item_id, product_id, min_c, max_c, actual_c, result, remarks, checked_by)
             VALUES (:i, :p, :lo, :hi, :a, :r, :m, :u)"""), {"i": item_id, "p": r["product_id"], "lo": lo, "hi": hi, "a": b.temperature_c,
@@ -778,7 +792,8 @@ async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession =
     await db.execute(text("""UPDATE unit_wise_purchases SET qc_status = CASE WHEN EXISTS (SELECT 1 FROM unit_wise_purchase_items
         WHERE purchase_id = :p AND qc_status = 'PENDING') THEN 'PENDING' ELSE 'DONE' END WHERE id = :p"""), {"p": r["purchase_id"]})
     await _audit(db, user, "incoming_qc", item_id, no, f"{no}: {r['purchase_no']} item #{r['product_id']} {status} "
-                 f"(accepted {b.accepted_qty.normalize():f}, rejected {b.rejected_qty.normalize():f} {r['unit']}) — {b.remarks}")
+                 f"(accepted {b.accepted_qty.normalize():f}, rejected {b.rejected_qty.normalize():f}, sample {b.sample_qty.normalize():f}, "
+                 f"hold {hold.normalize():f} {r['unit']}) — {b.remarks}")
     await db.commit()
     return {"doc_no": no, "qc_status": status}
 
@@ -812,8 +827,8 @@ async def dispose(b: dispose_in, db: AsyncSession = Depends(get_db), user=Depend
 async def plant_dashboard(db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     from app.routers.mfg_setup import _scope   # a department user sees the stock tiles of their own departments only
     sc = await _scope(db, user)
-    by_kind = {r["kind"]: r for r in await _rows(db, """SELECT st.kind, COALESCE(SUM(m.qty), 0) AS qty,
-        COALESCE(SUM(m.qty * COALESCE(p.cost_price, 0)), 0) AS value, COUNT(DISTINCT m.product_id) FILTER (WHERE m.qty > 0) AS items
+    by_kind = {r["kind"]: r for r in await _rows(db, f"""SELECT st.kind, COALESCE(SUM(m.qty), 0) AS qty,
+        COALESCE(SUM(m.qty * {stk.RATE_SQL}), 0) AS value, COUNT(DISTINCT m.product_id) FILTER (WHERE m.qty > 0) AS items
         FROM mfg_stores st LEFT JOIN mfg_stock m ON m.store_id = st.id LEFT JOIN products p ON p.id = m.product_id
         WHERE (CAST(:a AS INT[]) IS NULL OR st.id = ANY(:a)) GROUP BY st.kind""", {"a": sc})}
     one = lambda sql, p=None: _rows(db, sql, p)  # noqa: E731

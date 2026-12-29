@@ -48,6 +48,7 @@ class pr_in(BaseModel):
     smp_request_id: Optional[int] = None
     department: Optional[str] = Field(None, max_length=60)
     outlet_id: Optional[int] = None
+    store_id: Optional[int] = None      # set = department indent: may be issued from stock instead of bought
     supplier_id: Optional[int] = None
     customer_id: Optional[int] = None
     priority: str = Field("NORMAL", pattern="^(LOW|NORMAL|HIGH|URGENT)$")
@@ -162,10 +163,22 @@ async def detail(pid: int, db: AsyncSession = Depends(get_db), user=Depends(get_
     head = (await _rows(db, """SELECT h.*, s.name AS supplier, c.name AS customer, r.request_no, p.po_no, p.approval_status AS po_approval
         FROM pr_headers h LEFT JOIN suppliers s ON s.id = h.supplier_id LEFT JOIN customers c ON c.id = h.customer_id
         LEFT JOIN smp_requests r ON r.id = h.smp_request_id LEFT JOIN po_headers p ON p.id = h.po_id WHERE h.id = :i""", {"i": pid}))[0]
-    head["items"] = await _rows(db, """SELECT i.*, p.name AS product FROM pr_items i LEFT JOIN products p ON p.id = i.product_id
+    head["items"] = await _rows(db, """SELECT i.*, p.name AS product, COALESCE((SELECT SUM(x.order_qty) FROM po_items x
+            JOIN po_headers o ON o.id = x.po_id WHERE x.pr_item_id = i.id AND o.status <> 'cancelled'), 0) AS ordered_qty FROM pr_items i LEFT JOIN products p ON p.id = i.product_id
         WHERE i.pr_id = :i ORDER BY i.id""", {"i": pid})
     head["approvals"] = await _rows(db, """SELECT a.level_name, a.decision, a.remarks, a.created_at, u.username FROM pr_approvals a
         LEFT JOIN users u ON u.id = a.user_id WHERE a.pr_id = :i ORDER BY a.id""", {"i": pid})
+    for i in head["items"]:
+        i["pending"] = max(i["qty"] - i["issued_qty"] - i["ordered_qty"], 0)
+        i["available"] = None
+        if i["product_id"]:
+            base = stk.d((await db.execute(text("""SELECT COALESCE(SUM(m.qty), 0) FROM mfg_stock m JOIN mfg_stores s ON s.id = m.store_id
+                WHERE m.product_id = :p AND s.usable AND NOT s.is_wip AND s.id <> COALESCE(:own, 0)"""),
+                {"p": i["product_id"], "own": head["store_id"]})).scalar())
+            try:
+                i["available"] = round(float(base / await stk.factor(db, i["product_id"], i["uom"])), 3)
+            except HTTPException:       # unit with no conversion to the stock unit
+                pass
     cfg = await settings(db)
     head["levels"] = [n for n, _ in LEVELS[:levels_needed(Decimal(str(head["total"])), cfg["pr_management_above"])]]
     head["can_approve"] = h["status"] == "PENDING" and _why_not(user, h, cfg) is None
@@ -197,8 +210,8 @@ async def create(b: pr_in, db: AsyncSession = Depends(get_db), user=Depends(get_
     elif any(i.smp_item_id for i in b.items):
         raise HTTPException(400, "Sample lines sent without the sample request.")
     no = await stk.next_doc(db, "PR")
-    pid = (await db.execute(text("""INSERT INTO pr_headers (pr_no, pr_date, smp_request_id, department, outlet_id, supplier_id, customer_id,
-        priority, required_date, remarks, attachment, created_by) VALUES (:no, :pr_date, :smp_request_id, :department, :outlet_id,
+    pid = (await db.execute(text("""INSERT INTO pr_headers (pr_no, pr_date, smp_request_id, department, outlet_id, store_id, supplier_id, customer_id,
+        priority, required_date, remarks, attachment, created_by) VALUES (:no, :pr_date, :smp_request_id, :department, :outlet_id, :store_id,
         :supplier_id, :customer_id, :priority, :required_date, :remarks, :attachment, :u) RETURNING id"""),
         {**b.model_dump(exclude={"items"}), "no": no, "u": user.user_id})).scalar()
     await _save_items(db, pid, b.items)
@@ -213,12 +226,12 @@ async def create(b: pr_in, db: AsyncSession = Depends(get_db), user=Depends(get_
 async def update(pid: int, b: pr_in, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     """Any change sends the requisition back to draft, so changed quantity, rate or specification is approved again."""
     h = await _pr(db, pid, lock=True)
-    if h["status"] == "CONVERTED":
-        po_status = (await db.execute(text("SELECT status FROM po_headers WHERE id = :i"), {"i": h["po_id"]})).scalar()
-        if po_status != "cancelled":
-            raise HTTPException(400, "A purchase order exists for this requisition. Cancel the PO first.")
+    if (await db.execute(text("SELECT 1 FROM po_headers WHERE pr_id = :i AND status <> 'cancelled'"), {"i": pid})).scalar():
+        raise HTTPException(400, "A purchase order exists for this requisition. Cancel the PO first.")
+    if (await db.execute(text("SELECT 1 FROM pr_items WHERE pr_id = :i AND issued_qty > 0"), {"i": pid})).scalar():
+        raise HTTPException(400, "Material has already been issued against this indent; it cannot be changed.")
     access.check_outlet(b.outlet_id)
-    await db.execute(text("""UPDATE pr_headers SET pr_date = :pr_date, department = :department, outlet_id = :outlet_id, supplier_id = :supplier_id,
+    await db.execute(text("""UPDATE pr_headers SET pr_date = :pr_date, department = :department, outlet_id = :outlet_id, store_id = :store_id, supplier_id = :supplier_id,
         customer_id = :customer_id, priority = :priority, required_date = :required_date, remarks = :remarks, attachment = :attachment,
         status = 'DRAFT', level = 0, po_id = NULL, updated_at = NOW() WHERE id = :i"""),
         {**b.model_dump(exclude={"items", "smp_request_id"}), "i": pid})
@@ -233,7 +246,7 @@ async def submit(pid: int, db: AsyncSession = Depends(get_db), user=Depends(get_
     h = await _pr(db, pid, lock=True)
     if h["status"] != "DRAFT":
         raise HTTPException(400, "Only a draft requisition can be submitted.")
-    if not h["supplier_id"]:
+    if not h["supplier_id"] and not h["store_id"]:
         raise HTTPException(400, "Choose the suggested supplier before submitting.")
     await db.execute(text("UPDATE pr_headers SET status = 'PENDING', level = 0, updated_at = NOW() WHERE id = :i"), {"i": pid})
     await _log(db, user, h, 0, "Submitted", "SUBMITTED", None)
@@ -264,17 +277,38 @@ async def decide(pid: int, b: decision_in, db: AsyncSession = Depends(get_db), u
     return {"status": status}
 
 
+class po_line_in(BaseModel):
+    pr_item_id: int
+    qty: Decimal = Field(gt=0)
+
+
 class po_plant_in(BaseModel):
     plant_id: int
+    supplier_id: Optional[int] = None
+    lines: Optional[list[po_line_in]] = None      # none = everything still pending
 
 
 @router.post("/purchases/po/from-pr/{pid}")
 async def to_po(pid: int, b: po_plant_in, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     h = await _pr(db, pid, lock=True)
-    if h["status"] != "APPROVED":
+    if h["status"] not in ("APPROVED", "CONVERTED"):
         raise HTTPException(400, "Only an approved requisition can become a purchase order.")
-    items = await _rows(db, """SELECT i.*, COALESCE(p.gst_percent, 0) AS gst FROM pr_items i LEFT JOIN products p ON p.id = i.product_id
+    supplier = b.supplier_id or h["supplier_id"]
+    if not supplier:
+        raise HTTPException(400, "Choose the supplier for this purchase order.")
+    items = await _rows(db, """SELECT i.*, COALESCE(p.gst_percent, 0) AS gst, i.qty - i.issued_qty - COALESCE((SELECT SUM(x.order_qty)
+            FROM po_items x JOIN po_headers o ON o.id = x.po_id WHERE x.pr_item_id = i.id AND o.status <> 'cancelled'), 0) AS pending FROM pr_items i LEFT JOIN products p ON p.id = i.product_id
         WHERE i.pr_id = :i ORDER BY i.id""", {"i": pid})
+    want = {l.pr_item_id: l.qty for l in b.lines} if b.lines is not None else {i["id"]: stk.d(i["pending"]) for i in items}
+    if set(want) - {i["id"] for i in items}:
+        raise HTTPException(400, "A line is not on this requisition.")
+    for i in items:
+        if want.get(i["id"], 0) > stk.d(i["pending"]):
+            raise HTTPException(400, f"'{i['name']}': only {max(stk.d(i['pending']), Decimal(0)).normalize():f} {i['uom']} is pending.")
+    left = any(stk.d(i["pending"]) - max(want.get(i["id"], Decimal(0)), Decimal(0)) > 0 for i in items)
+    items = [i for i in items if want.get(i["id"], 0) > 0]
+    if not items:
+        raise HTTPException(400, "Nothing is pending to order on this requisition.")
     missing = [i["name"] for i in items if not i["product_id"]]
     if missing:
         raise HTTPException(400, f"Create these in Item Master and pick them on the requisition first: {', '.join(missing)}")
@@ -282,7 +316,7 @@ async def to_po(pid: int, b: po_plant_in, db: AsyncSession = Depends(get_db), us
         raise HTTPException(400, "Enter a rate on every line first.")
     await access.check_products(db, [i["product_id"] for i in items])
     sample_no = (await db.execute(text("SELECT request_no FROM smp_requests WHERE id = :i"), {"i": h["smp_request_id"]})).scalar()
-    po = po_header(po_no=await _next_po_no(db), supplier_id=h["supplier_id"], outlet_id=h["outlet_id"], po_date=date.today(),
+    po = po_header(po_no=await _next_po_no(db), supplier_id=supplier, outlet_id=h["outlet_id"], po_date=date.today(),
                    expected_date=h["required_date"], status="pending_approval", approval_status="pending_approval", created_by=user.user_id,
                    notes=f"From requisition {h['pr_no']}" + (f", sample {sample_no}" if sample_no else ""))
     db.add(po)
@@ -290,7 +324,7 @@ async def to_po(pid: int, b: po_plant_in, db: AsyncSession = Depends(get_db), us
     total = Decimal("0")
     lines = []
     for i in items:
-        qty, rate, gst = stk.d(i["qty"]), stk.d(i["rate"]), stk.d(i["gst"])
+        qty, rate, gst = want[i["id"]], stk.d(i["rate"]), stk.d(i["gst"])
         amt = (qty * rate).quantize(Decimal("0.01"))
         line_total = (amt * (1 + gst / 100)).quantize(Decimal("0.01"))
         total += line_total
@@ -305,7 +339,8 @@ async def to_po(pid: int, b: po_plant_in, db: AsyncSession = Depends(get_db), us
     await db.execute(text("UPDATE po_headers SET pr_id = :p WHERE id = :i"), {"p": pid, "i": po.id})
     await po_flow.set_plant(db, po.id, b.plant_id)
     await po_flow.history(db, {"id": po.id, "po_no": po.po_no, "revision_no": 0}, "SUBMITTED", user)
-    await db.execute(text("UPDATE pr_headers SET status = 'CONVERTED', po_id = :po, updated_at = NOW() WHERE id = :i"), {"po": po.id, "i": pid})
+    await db.execute(text("UPDATE pr_headers SET status = :st, po_id = :po, updated_at = NOW() WHERE id = :i"),
+                     {"st": "APPROVED" if left else "CONVERTED", "po": po.id, "i": pid})
     await _log_audit(db, po.id, "PO Created", f"From requisition {h['pr_no']}", new_status="pending_approval", user_id=user.user_id)
     await _log(db, user, h, 0, "Purchase order", "CONVERTED", po.po_no)
     await db.commit()

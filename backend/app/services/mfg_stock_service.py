@@ -21,6 +21,53 @@ def d(v) -> Decimal:
     return Decimal(str(v or 0))
 
 
+# current rate of a stock row: the plant's weighted average, else the item's cost price (queries alias st and p)
+RATE_SQL = """COALESCE((SELECT c.rate FROM mfg_item_cost c WHERE c.product_id = p.id AND c.plant_id = COALESCE(st.plant_id, 0)),
+    p.cost_price, 0)"""
+
+
+def weighted(have: Decimal, avg: Decimal, qty: Decimal, rate: Decimal) -> Decimal:
+    """New average after `qty` at `rate` joins (qty > 0) or is taken back out (qty < 0) of `have` units at `avg`."""
+    total = max(have, ZERO) + qty
+    new = (max(have, ZERO) * avg + qty * rate) / total if total > 0 else None
+    return (new if new is not None and new >= 0 else avg if qty < 0 else rate).quantize(Decimal("0.0001"))
+
+
+async def _cost(db: AsyncSession, product_id: int, store_id: int) -> tuple[int, Decimal, Decimal]:
+    """(plant, average rate, plant quantity on hand) with the cost row locked."""
+    plant = (await db.execute(text("SELECT COALESCE(plant_id, 0) FROM mfg_stores WHERE id = :s"), {"s": store_id})).scalar()
+    await db.execute(text("""INSERT INTO mfg_item_cost (product_id, plant_id, rate) SELECT id, :pl, COALESCE(cost_price, 0) FROM products
+        WHERE id = :p ON CONFLICT DO NOTHING"""), {"p": product_id, "pl": plant})
+    avg = (await db.execute(text("SELECT rate FROM mfg_item_cost WHERE product_id = :p AND plant_id = :pl FOR UPDATE"),
+                            {"p": product_id, "pl": plant})).scalar()
+    have = (await db.execute(text("""SELECT COALESCE(SUM(m.qty), 0) FROM mfg_stock m JOIN mfg_stores st ON st.id = m.store_id
+        WHERE m.product_id = :p AND COALESCE(st.plant_id, 0) = :pl"""), {"p": product_id, "pl": plant})).scalar()
+    return plant, d(avg), d(have)
+
+
+async def _value(db: AsyncSession, product_id: int, q: Decimal, from_store: Optional[int], to_store: Optional[int],
+                 rate: Optional[Decimal], reversing: bool) -> Decimal:
+    """Rate of one movement, keeping the weighted average. Only stock entering or leaving a plant at its own price
+    changes an average: receipts, inter-plant transfers and reversals. Call before the balances are updated."""
+    src = await _cost(db, product_id, from_store) if from_store else None
+    dst = await _cost(db, product_id, to_store) if to_store else None
+    if src and dst and src[0] == dst[0]:
+        return src[1]                                   # same plant: nothing changes
+    if rate is not None:
+        r = d(rate)
+    else:
+        r = src[1] if src else dst[1]
+    changes = []
+    if dst:
+        changes.append((dst[0], weighted(dst[2], dst[1], q, r)))
+    if src and reversing:
+        changes.append((src[0], weighted(src[2], src[1], -q, r)))
+    for plant, avg in changes:
+        await db.execute(text("UPDATE mfg_item_cost SET rate = :r, updated_at = NOW() WHERE product_id = :p AND plant_id = :pl"),
+                         {"r": avg, "p": product_id, "pl": plant})
+    return r.quantize(Decimal("0.0001"))
+
+
 async def next_doc(db: AsyncSession, prefix: str) -> str:
     """Gap-free per-prefix numbering (row-locked), e.g. TRF-2026-00012."""
     key = f"{prefix}-{datetime.now():%Y}"
@@ -103,7 +150,8 @@ async def post(db: AsyncSession, *, txn_type: str, product_id: int, qty_base: De
                user_id: Optional[int], batch_no: str = "", brand_id: int = 0, unit_entered: Optional[str] = None,
                qty_entered=None, ref_type: Optional[str] = None, ref_id: Optional[int] = None, ref_no: Optional[str] = None,
                remarks: Optional[str] = None, request_key: Optional[str] = None, doc_no: Optional[str] = None,
-               reversal_of: Optional[int] = None) -> dict:
+               reversal_of: Optional[int] = None, rate: Optional[Decimal] = None) -> dict:
+    """`rate` = price per base unit for stock coming in (GRN) or being reversed; otherwise the weighted average applies."""
     # sample / pilot stock stays put until QC consumes or releases it (a posted movement can still be reversed)
     if from_store and txn_type not in ("TRIAL_CONSUME", "TRIAL_RELEASE", "REVERSAL") and (await db.execute(
             text("SELECT kind FROM mfg_stores WHERE id = :s"), {"s": from_store})).scalar() == "TRIAL":
@@ -118,6 +166,7 @@ async def post(db: AsyncSession, *, txn_type: str, product_id: int, qty_base: De
         if dup:
             return {"id": dup[0], "doc_no": dup[1], "duplicate": True}
     batch_no, brand_id = batch_no or "", brand_id or 0
+    rate = await _value(db, product_id, q, from_store, to_store, rate, reversal_of is not None)
     if from_store:
         await db.execute(text("""INSERT INTO mfg_stock (store_id, product_id, batch_no, brand_id, qty) VALUES (:s, :p, :b, :br, 0)
             ON CONFLICT DO NOTHING"""), {"s": from_store, "p": product_id, "b": batch_no, "br": brand_id})
@@ -136,9 +185,9 @@ async def post(db: AsyncSession, *, txn_type: str, product_id: int, qty_base: De
             {"s": to_store, "p": product_id, "b": batch_no, "br": brand_id, "q": q})
     doc = doc_no or await next_doc(db, "MST")
     tid = (await db.execute(text("""INSERT INTO mfg_stock_txns (doc_no, txn_type, product_id, batch_no, brand_id, from_store_id, to_store_id,
-        qty, unit_entered, qty_entered, ref_type, ref_id, ref_no, remarks, request_key, reversal_of, posted_by)
-        VALUES (:doc, :t, :p, :b, :br, :f, :to, :q, :ue, :qe, :rt, :ri, :rn, :rm, :rk, :rv, :u) RETURNING id"""),
-        {"doc": doc, "t": txn_type, "p": product_id, "b": batch_no, "br": brand_id, "f": from_store, "to": to_store, "q": q,
+        qty, rate, value, unit_entered, qty_entered, ref_type, ref_id, ref_no, remarks, request_key, reversal_of, posted_by)
+        VALUES (:doc, :t, :p, :b, :br, :f, :to, :q, :rate, :val, :ue, :qe, :rt, :ri, :rn, :rm, :rk, :rv, :u) RETURNING id"""),
+        {"doc": doc, "t": txn_type, "p": product_id, "b": batch_no, "br": brand_id, "f": from_store, "to": to_store, "q": q, "rate": rate, "val": (q * rate).quantize(Decimal("0.01")),
          "ue": unit_entered, "qe": d(qty_entered) if qty_entered is not None else None, "rt": ref_type, "ri": ref_id, "rn": ref_no,
          "rm": remarks, "rk": request_key, "rv": reversal_of, "u": user_id})).scalar()
     return {"id": tid, "doc_no": doc, "duplicate": False}
@@ -175,7 +224,7 @@ async def reverse(db: AsyncSession, txn_id: int, user_id: Optional[int], reason:
     return await post(db, txn_type=f"REVERSAL", product_id=t["product_id"], qty_base=t["qty"], from_store=t["to_store_id"],
                       to_store=t["from_store_id"], user_id=user_id, batch_no=t["batch_no"], brand_id=t["brand_id"],
                       ref_type=t["ref_type"], ref_id=t["ref_id"], ref_no=t["doc_no"], remarks=f"Reversal of {t['doc_no']}: {reason}",
-                      reversal_of=txn_id)
+                      reversal_of=txn_id, rate=t["rate"])
 
 
 async def tolerance(db: AsyncSession, material_id: int, product_id: Optional[int] = None, department: Optional[str] = None,
@@ -224,4 +273,9 @@ if __name__ == "__main__":  # python -m app.services.mfg_stock_service
     c = cartons(Decimal("49.5"), 12)
     assert c["cartons"] == 4 and c["loose"] == Decimal("1.5")
     assert pending(1000, 970, 20, 5) == 5 and pending(72, 70, 1, 1) == 0
+    D = Decimal
+    assert weighted(D(10), D(50), D(30), D(90)) == D("80.0000")        # receipt
+    assert weighted(D(40), D(80), D(-30), D(90)) == D("50.0000")       # that receipt reversed
+    assert weighted(D(0), D(50), D(5), D(70)) == D("70.0000")          # nothing on hand: the new price
+    assert weighted(D(5), D(80), D(-5), D(90)) == D("80.0000")         # all taken out: keep the rate
     print("mfg_stock_service OK")

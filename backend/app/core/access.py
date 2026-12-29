@@ -130,7 +130,7 @@ MFG_PATHS: dict[str, str] = {
     **{f"/manufacturing/{p}": "mfg_orders" for p in ("sales-orders", "customer-orders", "fg-by-customer")},
     **{f"/manufacturing/{p}": "mfg_ppc" for p in ("planning", "material-planning")},
     **{f"/manufacturing/{p}": "mfg_store" for p in ("stores", "stock", "stock-take", "stock-report", "stock-summary", "ledger",
-                                                    "transfers", "store-access", "export")},
+                                                    "transfers", "store-access", "export", "store-desk")},
     **{f"/manufacturing/{p}": "mfg_qc" for p in ("qc", "traceability")},
     **{f"/manufacturing/{p}": "mfg_production" for p in ("prod", "production", "boms", "import/boms", "orders", "damages", "tolerances")},
     **{f"/manufacturing/{p}": "mfg_packing" for p in ("printing", "master", "masters", "brands", "items", "convert", "import/customer-items")},
