@@ -149,32 +149,56 @@ async def _next_dn_no(db: AsyncSession) -> str:
     return f"{prefix}{(int(last.rsplit('-', 1)[1]) + 1 if last else 1):04d}"
 
 
-async def _take_from_rejected(db: AsyncSession, g, dn, it, user_id) -> Decimal:
-    """Qty (in the debit-note unit) of this line taken out of the plant's Rejected store: QC rejected it on this GRN
-    and it has not been sent back on an earlier debit note. Stock and its movement are posted in the plant store ledger."""
+def split_return(prior, qty, rejected, at_outlet) -> tuple:
+    """A GRN line is returned in this order: QC-rejected, then what never left the GRN location, then QC-accepted.
+    `prior` = already on earlier debit notes. Gives (from rejected store, from GRN location, from plant stores)."""
+    def part(lo, hi):
+        return max(min(prior + qty, hi) - max(prior, lo), ZERO)
+    r, o = part(ZERO, rejected), part(rejected, rejected + at_outlet)
+    return r, o, qty - r - o
+
+
+async def _take_from_plant(db: AsyncSession, g, dn, it, prior: Decimal, user_id) -> Decimal:
+    """After incoming QC the GRN quantity sits in the plant stores, not at the GRN location. Post that part of the
+    return out of the plant ledger and give back the qty (debit-note unit) still to be taken from the GRN location."""
     from sqlalchemy import text
     from app.services import mfg_stock_service as stk
-    rej = (await db.execute(text("""SELECT COALESCE(SUM(rejected_qty), 0) FROM unit_wise_purchase_items
-        WHERE purchase_id = :g AND product_id = :p AND COALESCE(batch_no, '') = :b"""),
-        {"g": g.id, "p": it.product_id, "b": it.batch_no or ""})).scalar() or ZERO
-    if rej <= 0:
-        return ZERO
-    store = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'REJECTED' AND is_active ORDER BY id LIMIT 1"))).scalar()
-    if not store:
-        return ZERO
+    b = it.batch_no or ""
+    q = (await db.execute(text("""SELECT COALESCE(SUM(rejected_qty), 0) AS rejected,
+        COALESCE(SUM(qty) FILTER (WHERE qc_status NOT IN ('ACCEPTED', 'REJECTED', 'PARTIAL')), 0) AS at_outlet
+        FROM unit_wise_purchase_items WHERE purchase_id = :g AND product_id = :p AND COALESCE(batch_no, '') = :b"""),
+        {"g": g.id, "p": it.product_id, "b": b})).one()
+    from_rej, from_outlet, from_plant = split_return(prior, it.qty, Decimal(q.rejected), Decimal(q.at_outlet))
+    if from_rej <= 0 and from_plant <= 0:
+        return from_outlet
     f = await stk.factor(db, it.product_id, it.unit)
-    sent = (await db.execute(text("""SELECT COALESCE(SUM(qty), 0) FROM mfg_stock_txns WHERE txn_type = 'RETURN_TO_VENDOR'
-        AND ref_type = 'purchase_return' AND ref_no = :g AND product_id = :p AND batch_no = :b AND reversal_of IS NULL
-        AND NOT EXISTS (SELECT 1 FROM mfg_stock_txns r WHERE r.reversal_of = mfg_stock_txns.id)"""),
-        {"g": g.purchase_no, "p": it.product_id, "b": it.batch_no or ""})).scalar() or ZERO
-    left = min(Decimal(rej) * f - Decimal(sent), stk.d(await stk.balance(db, store, it.product_id, it.batch_no or "")))
-    take = min(it.qty * f, left)
-    if take <= 0:
-        return ZERO
-    await stk.post(db, txn_type="RETURN_TO_VENDOR", product_id=it.product_id, qty_base=take, from_store=store, to_store=None,
-                   user_id=user_id, batch_no=it.batch_no or "", unit_entered=it.unit, qty_entered=take / f,
-                   ref_type="purchase_return", ref_id=dn.id, ref_no=g.purchase_no, remarks=f"Debit note {dn.prn_no}: QC rejected")
-    return take / f
+
+    async def send(store_id, base, note):
+        await stk.post(db, txn_type="RETURN_TO_VENDOR", product_id=it.product_id, qty_base=base, from_store=store_id, to_store=None,
+                       user_id=user_id, batch_no=b, unit_entered=it.unit, qty_entered=base / f, ref_type="purchase_return",
+                       ref_id=dn.id, ref_no=g.purchase_no, remarks=f"Debit note {dn.prn_no}: {note}")
+
+    if from_rej > 0:
+        store = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'REJECTED' AND is_active ORDER BY id LIMIT 1"))).scalar()
+        take = min(from_rej * f, stk.d(await stk.balance(db, store, it.product_id, b))) if store else ZERO
+        if take > 0:        # less than asked = already sent back or disposed from the Rejected store
+            await send(store, take, "QC rejected")
+    if from_plant > 0:
+        need = from_plant * f
+        stores = (await db.execute(text("""SELECT m.store_id, m.qty FROM mfg_stock m JOIN mfg_stores s ON s.id = m.store_id
+            WHERE m.product_id = :p AND m.batch_no = :b AND m.brand_id = 0 AND m.qty > 0
+              AND ((s.usable AND NOT s.is_wip) OR s.kind = 'TRIAL') ORDER BY s.sort FOR UPDATE OF m"""),
+            {"p": it.product_id, "b": b})).all()
+        have = sum((stk.d(r.qty) for r in stores), ZERO)
+        if have < need:
+            raise ValueError(f"{it.name}: only {(have / f).normalize():f} {it.unit} is left in the plant stores, "
+                             f"{from_plant.normalize():f} {it.unit} cannot be returned. Return unused material to the store first.")
+        for r in stores:
+            take = min(stk.d(r.qty), need)
+            if take > 0:
+                await send(r.store_id, take, "accepted material returned")
+                need -= take
+    return from_outlet
 
 
 async def create_return(db: AsyncSession, data, user_id: Optional[int]) -> pr:
@@ -187,7 +211,7 @@ async def create_return(db: AsyncSession, data, user_id: Optional[int]) -> pr:
         raise ValueError("Select a supplier (or a GRN)")
     inter = is_interstate(await _company_state(db), sup.state)
 
-    rows = []
+    rows, prior = [], {}      # prior: qty of each product already on earlier debit notes of this GRN
     if g:
         from sqlalchemy import text
         held = (await db.execute(text("""SELECT 1 FROM unit_wise_purchase_items WHERE purchase_id = :g AND qc_status = 'PENDING'
@@ -196,6 +220,7 @@ async def create_return(db: AsyncSession, data, user_id: Optional[int]) -> pr:
         if held:
             raise ValueError("This material is still waiting for QC. Record the QC result first, then return the rejected quantity.")
         grn_items = await grn_lines(db, g)
+        prior = {(l["product_id"], l.get("batch_no") or ""): l["returned_qty"] for l in grn_items}
         # Index by (product_id, batch_no) and fallback by product_id
         lines_by_batch = {(l["product_id"], (l.get("batch_no") or "").strip()): l for l in grn_items}
         lines_by_pid = {l["product_id"]: l for l in grn_items}
@@ -260,11 +285,24 @@ async def create_return(db: AsyncSession, data, user_id: Optional[int]) -> pr:
     for it in items:
         it.prn_id = dn.id
         db.add(it)
-        # QC-rejected material already left company stock into the plant's Rejected store: send that part from there
-        from_rejected = await _take_from_rejected(db, g, dn, it, user_id) if g else ZERO
-        if from_rejected >= it.qty:
+        rest = it.qty
+        if g:
+            k = (it.product_id, it.batch_no or "")
+            rest = await _take_from_plant(db, g, dn, it, prior.get(k, ZERO), user_id)
+            prior[k] = prior.get(k, ZERO) + it.qty
+        # the batch register is kept per GRN location and still holds the whole receipt, wherever the stock is now
+        if it.batch_id:
+            await batch_service.record_batch_movement(
+                db=db,
+                batch_id=it.batch_id,
+                location_id=dn.outlet_id or 1,
+                qty_delta=-it.qty,
+                movement_type="purchase_return",
+                product_id=it.product_id,
+                allow_negative=False,
+            )
+        if rest <= 0:
             continue
-        rest = it.qty - from_rejected
         await _write_stock_ledger(
             db, it.product_id, "purchase_return", -rest, dn.id, "purchase_return", dn.outlet_id,
             f"Debit note {dn.prn_no}" + (f" against {g.purchase_no}" if g else "") + (f" (Batch: {it.batch_no})" if it.batch_no else ""),
@@ -274,18 +312,6 @@ async def create_return(db: AsyncSession, data, user_id: Optional[int]) -> pr:
             expiry_date=it.expiry_date
         )
         await _update_product_stock(db, it.product_id, -rest)
-
-        # Decrement Location-wise batch stock if batch specified
-        if it.batch_id:
-            await batch_service.record_batch_movement(
-                db=db,
-                batch_id=it.batch_id,
-                location_id=dn.outlet_id or 1,
-                qty_delta=-rest,
-                movement_type="purchase_return",
-                product_id=it.product_id,
-                allow_negative=False,
-            )
 
     if adjusted:
         g.due_amount = Decimal(g.due_amount) - adjusted
@@ -327,7 +353,7 @@ async def cancel_return(db: AsyncSession, return_id: int, reason: str, user_id: 
                 product_id=it.product_id,
             )
 
-    # QC-rejected qty that went back from the plant's Rejected store returns there
+    # whatever went out of the plant stores goes back to the same store
     from sqlalchemy import text
     from app.services import mfg_stock_service as stk
     for (tid,) in (await db.execute(text("""SELECT id FROM mfg_stock_txns t WHERE ref_type = 'purchase_return' AND ref_id = :d
@@ -353,5 +379,10 @@ if __name__ == "__main__":
     t1 = taxable_for(Decimal("100"), Decimal("3"), ZERO, ZERO, Decimal("1"))
     t2 = taxable_for(Decimal("100"), Decimal("3"), Decimal("1"), t1, Decimal("2"))
     assert (t1, t1 + t2) == (Decimal("33.33"), Decimal("100.00"))
+    d = Decimal
+    assert split_return(d(0), d(5), d(2), d(0)) == (2, 0, 3)     # rejected first, rest from plant stores
+    assert split_return(d(2), d(8), d(2), d(0)) == (0, 0, 8)     # rejected already returned
+    assert split_return(d(0), d(5), d(0), d(10)) == (0, 5, 0)    # QC not through the plant: GRN location
+    assert split_return(d(1), d(4), d(2), d(1)) == (1, 1, 2)
     assert is_interstate("Delhi", "Haryana") and not is_interstate("Delhi", " delhi ") and not is_interstate(None, "Haryana")
     print("ok")
