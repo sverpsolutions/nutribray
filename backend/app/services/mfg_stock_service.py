@@ -68,6 +68,14 @@ async def _value(db: AsyncSession, product_id: int, q: Decimal, from_store: Opti
     return r.quantize(Decimal("0.0001"))
 
 
+async def plant_store(db: AsyncSession, kind: str, purchase_id: int, product_id: int = 0, batch_no: str = "") -> Optional[int]:
+    """The QC / Rejected store for a GRN: the one already holding this item and batch, else the one at the GRN's plant."""
+    return (await db.execute(text("""SELECT s.id FROM mfg_stores s WHERE s.kind = :k AND s.is_active ORDER BY
+        EXISTS (SELECT 1 FROM mfg_stock m WHERE m.store_id = s.id AND m.product_id = :p AND m.batch_no = :b AND m.qty > 0) DESC,
+        (s.plant_id = (SELECT plant_id FROM unit_wise_purchases WHERE id = :g)) IS TRUE DESC, s.id LIMIT 1"""),
+        {"k": kind, "g": purchase_id, "p": product_id, "b": batch_no or ""})).scalar()
+
+
 async def next_doc(db: AsyncSession, prefix: str) -> str:
     """Gap-free per-prefix numbering (row-locked), e.g. TRF-2026-00012."""
     key = f"{prefix}-{datetime.now():%Y}"

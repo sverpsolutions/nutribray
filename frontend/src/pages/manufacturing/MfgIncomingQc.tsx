@@ -43,7 +43,7 @@ export default function MfgIncomingQc({ released = false }: { released?: boolean
         ] as [string, (r: any) => any, string?][]),
         ['QC', (r) => pending ? <button className={btnPri} onClick={() => setOpen(r)}>Record QC</button> : <Badge s={r.qc_status} />],
       ]} />
-      {open && <Decide line={open} stores={data.stores.filter((x) => (x.kind === 'TRIAL') === (open.po_type === 'SAMPLE' || open.po_type === 'PILOT'))} onClose={() => setOpen(null)} onDone={() => { setOpen(null); load(); }} />}
+      {open && <Decide line={open} stores={data.stores.filter((x) => (open.po_type === 'SAMPLE' || open.po_type === 'PILOT' ? x.kind === 'TRIAL' : x.kind !== 'TRIAL' && (!open.plant_id || x.plant_id === open.plant_id)))} onClose={() => setOpen(null)} onDone={() => { setOpen(null); load(); }} />}
     </div>
   );
 }

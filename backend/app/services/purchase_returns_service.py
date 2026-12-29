@@ -179,7 +179,7 @@ async def _take_from_plant(db: AsyncSession, g, dn, it, prior: Decimal, user_id)
                        ref_id=dn.id, ref_no=g.purchase_no, remarks=f"Debit note {dn.prn_no}: {note}")
 
     if from_rej > 0:
-        store = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'REJECTED' AND is_active ORDER BY id LIMIT 1"))).scalar()
+        store = await stk.plant_store(db, "REJECTED", g.id, it.product_id, b)
         take = min(from_rej * f, stk.d(await stk.balance(db, store, it.product_id, b))) if store else ZERO
         if take > 0:        # less than asked = already sent back or disposed from the Rejected store
             await send(store, take, "QC rejected")

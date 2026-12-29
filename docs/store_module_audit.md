@@ -187,10 +187,11 @@ Built:
 - Store Desk: maintenance / general / sample issue slips, returns, adjustments with approval, rack / bin labels, camera barcode scan.
 - Transfer between plants waits In Transit until receipt is confirmed.
 - Reports (Report Center): pending indent, PO and QC, purchase returns, expiry, reorder, consumption, ageing and slow-moving, ABC.
+- Basai: one store, with its own QC hold and rejected areas; its GRNs are inspected and stored at Basai.
 
 Not built:
 
-- Basai stores and their bin codes (waiting for the list from the store team).
+- Basai bin codes (typed by the team in Store Desk).
 - Purchase return approval step and return challan.
 - Several indents combined into one PO; partial approval of an indent.
 - Department and reason masters: department stores and fixed reason lists are used instead.

@@ -637,7 +637,7 @@ async def _outlet_to_store(db, user, outlet_id, store_id, product_id, q, unit, q
 async def quarantine_grn(db, purchase_id: int, user):
     """Called when a GRN is saved: every line goes straight into the Quarantine store, so it is not available stock
     until QC releases it."""
-    qc_store = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'QC' AND is_active ORDER BY id LIMIT 1"))).scalar()
+    qc_store = await stk.plant_store(db, "QC", purchase_id)
     if not qc_store:
         return
     lines = (await db.execute(text("""SELECT pi.id, pi.product_id, pi.qty + COALESCE(pi.free_qty, 0) AS q, pi.unit, pi.batch_no,
@@ -678,7 +678,7 @@ async def inward(b: inward_in, db: AsyncSession = Depends(get_db), user=Depends(
 @router.get("/qc/incoming")
 async def incoming_qc_list(status: str = "PENDING", db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
     done = status != "PENDING"
-    rows = await _rows(db, f"""SELECT pi.id, p.id AS purchase_id, p.purchase_no, p.invoice_no, p.invoice_date, p.outlet_id, s.name AS supplier,
+    rows = await _rows(db, f"""SELECT pi.id, p.id AS purchase_id, p.purchase_no, p.invoice_no, p.invoice_date, p.outlet_id, p.plant_id, s.name AS supplier,
         pi.product_id, pr.name AS item, pr.item_type, pi.unit, pi.qty + COALESCE(pi.free_qty, 0) AS received, pi.batch_no, pi.expiry_date,
         pi.qc_status, pi.accepted_qty, pi.rejected_qty, pi.sample_qty, pi.inspection_reference, pi.supplier_lot_no, pi.coa_attachment,
         pi.quarantined_qty, t.name AS temperature_category, t.min_c, t.max_c, COALESCE(po.po_type, 'REGULAR') AS po_type, po.po_no
@@ -689,7 +689,7 @@ async def incoming_qc_list(status: str = "PENDING", db: AsyncSession = Depends(g
             WHERE pk.product_id = pi.product_id AND pk.is_active LIMIT 1) t ON TRUE
         WHERE p.status <> 'draft' AND {"pi.qc_status <> 'PENDING'" if done else "pi.qc_status = 'PENDING'"}
         ORDER BY p.id {"DESC" if done else "ASC"}, pi.id LIMIT 500""")
-    stores = await _rows(db, "SELECT id, name, kind FROM mfg_stores WHERE is_active AND kind IN ('RAW','PACKAGING','PLAIN_TIN','PRINTED','TRIAL') ORDER BY id")
+    stores = await _rows(db, "SELECT id, name, kind, plant_id FROM mfg_stores WHERE is_active AND kind IN ('RAW','PACKAGING','PLAIN_TIN','PRINTED','TRIAL') ORDER BY id")
     return {"rows": rows, "stores": stores}
 
 
@@ -744,7 +744,7 @@ async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession =
                             + ". Reject the material, or ask a manager to accept it with a reason.")
     no = await stk.next_doc(db, "IQC")
     ref = f"{r['purchase_no']} QC {b.inspection_no or no}"
-    qc_store = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'QC' AND is_active ORDER BY id LIMIT 1"))).scalar() if quarantined else None
+    qc_store = await stk.plant_store(db, "QC", r["purchase_id"], r["product_id"], r["batch_no"]) if quarantined else None
 
     async def release(store_id, qty, kind, note):
         q = await stk.to_base(db, r["product_id"], qty, r["unit"])
@@ -766,9 +766,12 @@ async def incoming_qc_decide(item_id: int, b: incoming_qc_in, db: AsyncSession =
                 raise HTTPException(400, "Sample and pilot lot material goes into the Sample / Pilot Lot Store.")
         elif kind not in ("RAW", "PACKAGING", "PLAIN_TIN", "PRINTED"):
             raise HTTPException(400, "Accepted material goes into the Raw Material, Packaging, Plain Tin or Printed Tin store.")
+        elif (await db.execute(text("""SELECT 1 FROM unit_wise_purchases g, mfg_stores s WHERE g.id = :g AND s.id = :s
+                AND g.plant_id <> s.plant_id"""), {"g": r["purchase_id"], "s": b.to_store_id})).first():
+            raise HTTPException(400, "Choose a store of the plant that received this material.")
         await release(b.to_store_id, b.accepted_qty, kind, f"QC accepted: {b.remarks}")
     if b.rejected_qty > 0:
-        rej = (await db.execute(text("SELECT id FROM mfg_stores WHERE kind = 'REJECTED' AND is_active ORDER BY id LIMIT 1"))).scalar()
+        rej = await stk.plant_store(db, "REJECTED", r["purchase_id"])
         if not rej:
             raise HTTPException(400, "No Rejected Material store is set up.")
         await release(rej, b.rejected_qty, "REJECTED", f"QC rejected: {b.remarks}")
