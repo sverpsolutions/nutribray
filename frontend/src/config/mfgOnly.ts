@@ -8,7 +8,7 @@ const ALLOWED = [
   '/products',
   '/masters/suppliers', '/masters/customers', '/masters/units', '/masters/hsn', '/masters/gst',
   '/masters/groups', '/masters/subgroups', '/masters/categories', '/masters/warehouse-racking',
-  '/purchases', '/imports',
+  '/purchases', '/imports', '/reports/r',                                  // report engine screens
   '/inventory/status', '/inventory/batches', '/inventory/expiry-dashboard',
   '/settings/company', '/settings/users', '/settings/plants', '/settings/theme', '/help',
 ]
@@ -16,5 +16,5 @@ const ALLOWED = [
 export function isAllowed(path: string): boolean {
   if (!MFG_ONLY) return true
   const p = path.split('?')[0]
-  return ALLOWED.some(a => p === a || p.startsWith(a + '/'))
+  return p === '/reports' || ALLOWED.some(a => p === a || p.startsWith(a + '/'))   // the report list itself, not the old retail report screens under it
 }

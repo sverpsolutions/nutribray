@@ -212,10 +212,10 @@ export function EngineReportList() {
   const nav = useNavigate()
   const [list, setList] = useState<report_meta[]>([])
   useEffect(() => { api.get<report_meta[]>('/reports/x').then(r => setList(r.data)).catch(() => {}) }, [])
-  const groups = [...new Set(list.map(r => r.group))]
+  const groups = [...new Set(list.map(r => r.group))].sort((a, b) => Number(b.startsWith('Manufacturing')) - Number(a.startsWith('Manufacturing')))   // plant reports first
   if (!list.length) return null
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 p-4">
       {groups.map(g => (
         <div key={g}>
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">{g}</div>

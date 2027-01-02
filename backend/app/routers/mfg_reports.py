@@ -109,6 +109,59 @@ async def mfg_stock_ledger(db, f: F):
                         col("rate", "Rate", "money"), col("value", "Value", "money"), col("ref_no", "Reference"), col("user_name", "User"), col("reversal_of", "Reversal of")], "rows": rows}
 
 
+@report("mfg_store_ledger", "Stock ledger with running balance (store-wise)", G_INV, "mfg_store", ("date", "search"),
+        note="Each item in each store: opening, every receipt, issue and transfer, and the balance after it. Search an item, batch or store.")
+async def mfg_store_ledger(db, f: F):
+    # a movement is an OUT line for the store it left and an IN line for the store it reached
+    rows = await _rows(db, f"""WITH m AS (
+            SELECT t.id, t.to_store_id AS store_id, t.from_store_id AS other_id, t.qty AS q_in, 0 AS q_out FROM mfg_stock_txns t WHERE t.to_store_id IS NOT NULL
+            UNION ALL
+            SELECT t.id, t.from_store_id, t.to_store_id, 0, t.qty FROM mfg_stock_txns t WHERE t.from_store_id IS NOT NULL),
+        x AS (SELECT m.*, t.product_id, t.doc_no, t.txn_type, t.batch_no, t.ref_no, t.posted_by, {IST} AS at,
+                SUM(m.q_in - m.q_out) OVER (PARTITION BY m.store_id, t.product_id ORDER BY m.id) AS balance
+            FROM m JOIN mfg_stock_txns t ON t.id = m.id),
+        y AS (SELECT x.*, st.code AS store, st.name AS store_name, st.sort, p.item_code, p.name AS item, UPPER(COALESCE(p.unit, 'PCS')) AS unit,
+                o.name AS other, us.name AS user_name
+            FROM x JOIN mfg_stores st ON st.id = x.store_id JOIN products p ON p.id = x.product_id
+            LEFT JOIN mfg_stores o ON o.id = x.other_id LEFT JOIN users us ON us.id = x.posted_by
+            WHERE CAST(x.at AS date) <= :td AND (:q = '%%' OR p.name ILIKE :q OR p.item_code ILIKE :q OR x.batch_no ILIKE :q
+                OR st.name ILIKE :q OR st.code ILIKE :q))
+        SELECT item_code, item, store_name, posted, doc_no, txn_type, other, batch_no, q_in, q_out, balance, unit, ref_no, user_name FROM (
+            SELECT y.item_code, y.item, y.store_name, y.sort, 0 AS ord, y.id, '' AS posted, '' AS doc_no, 'OPENING' AS txn_type, '' AS other,
+                '' AS batch_no, NULL::numeric AS q_in, NULL::numeric AS q_out, y.balance, y.unit, '' AS ref_no, '' AS user_name
+            FROM (SELECT DISTINCT ON (store_id, product_id) * FROM y WHERE CAST(at AS date) < :fd ORDER BY store_id, product_id, id DESC) y
+            WHERE y.balance <> 0 OR EXISTS (SELECT 1 FROM y z WHERE z.store_id = y.store_id AND z.product_id = y.product_id AND CAST(z.at AS date) >= :fd)
+            UNION ALL
+            SELECT item_code, item, store_name, sort, 1, id, TO_CHAR(at, 'DD-MM-YYYY HH24:MI'), doc_no, txn_type,
+                CASE WHEN other IS NULL THEN '' WHEN q_in > 0 THEN 'From ' || other ELSE 'To ' || other END,
+                batch_no, NULLIF(q_in, 0), NULLIF(q_out, 0), balance, unit, ref_no, user_name
+            FROM y WHERE CAST(at AS date) >= :fd) r
+        ORDER BY item, item_code, sort, store_name, ord, id""", _q(f))
+    return {"columns": [col("item_code", "Code"), col("item", "Item"), col("store_name", "Store"), col("posted", "Posted"), col("doc_no", "Doc"),
+                        col("txn_type", "Type"), col("other", "From / to"), col("batch_no", "Batch"), col("q_in", "In", "qty"),
+                        col("q_out", "Out", "qty"), col("balance", "Balance", "qty"), col("unit", "Unit"), col("ref_no", "Reference"),
+                        col("user_name", "User")], "rows": rows, "no_totals": True}
+
+
+@report("mfg_transfer_register", "Stock transfer register (store to store)", G_INV, "mfg_store", ("date", "search"),
+        note="Every transfer request with who asked, who approved and its status. IN_TRANSIT = sent to the other plant, not yet received.")
+async def mfg_transfer_register(db, f: F):
+    rows = await _rows(db, """SELECT t.transfer_no, TO_CHAR(t.requested_at + INTERVAL '5 hours 30 minutes', 'DD-MM-YYYY HH24:MI') AS requested,
+        COALESCE(fs.name, 'Warehouse: ' || wo.outlet_name) AS from_store, ts.name AS to_store, p.item_code, p.name AS item, l.batch_no,
+        l.qty, UPPER(COALESCE(p.unit, 'PCS')) AS unit, t.status, ru.name AS requested_by, au.name AS approved_by,
+        TO_CHAR(t.approved_at + INTERVAL '5 hours 30 minutes', 'DD-MM-YYYY HH24:MI') AS approved, COALESCE(t.reject_reason, t.remarks) AS remarks
+        FROM mfg_transfers t JOIN mfg_transfer_lines l ON l.transfer_id = t.id JOIN products p ON p.id = l.product_id
+        LEFT JOIN mfg_stores fs ON fs.id = t.from_store_id LEFT JOIN outlets wo ON wo.id = t.from_outlet_id
+        LEFT JOIN mfg_stores ts ON ts.id = t.to_store_id LEFT JOIN users ru ON ru.id = t.requested_by LEFT JOIN users au ON au.id = t.approved_by
+        WHERE CAST(t.requested_at + INTERVAL '5 hours 30 minutes' AS date) BETWEEN :fd AND :td
+          AND (:q = '%%' OR p.name ILIKE :q OR p.item_code ILIKE :q OR t.transfer_no ILIKE :q OR fs.name ILIKE :q OR ts.name ILIKE :q OR t.status ILIKE :q)
+        ORDER BY t.id DESC, l.id""", _q(f))
+    return {"columns": [col("transfer_no", "Transfer"), col("requested", "Requested"), col("from_store", "From"), col("to_store", "To"),
+                        col("item_code", "Code"), col("item", "Item"), col("batch_no", "Batch"), col("qty", "Qty", "qty"), col("unit", "Unit"),
+                        col("status", "Status"), col("requested_by", "Requested by"), col("approved_by", "Approved / rejected by"),
+                        col("approved", "On"), col("remarks", "Remarks")], "rows": rows}
+
+
 # ── B. printing ───────────────────────────────────────────────────────────────
 PJ = """FROM mfg_print_jobs j JOIN mfg_brands b ON b.id = j.brand_id LEFT JOIN customers c ON c.id = b.customer_id
     JOIN mfg_artworks a ON a.id = j.artwork_id JOIN products pl ON pl.id = j.plain_item_id JOIN products pr ON pr.id = j.printed_item_id"""
@@ -423,7 +476,7 @@ async def mfg_pending_orders(db, f: F):
                         col("pending_billing", "Issued, not billed", "qty"), col("pending_dispatch", "Pending dispatch", "qty")], "rows": rows}
 
 
-access.register_paths({f"/reports/x/{k}": M for k in REPORTS if k.startswith("mfg_")})
+access.register_paths({f"/reports/{x}/{k}": r["module"] for k, r in REPORTS.items() if k.startswith("mfg_") for x in "xr"})   # x = API, r = screen
 
 
 # ── planning: order-wise shortage & production variance ──────────────────────
