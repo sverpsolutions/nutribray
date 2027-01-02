@@ -635,7 +635,7 @@ const ProductAdd = () => {
         const cur_purchase = watch('purchase_unit');
         if (!cur_purchase) setValue('purchase_unit', u.unit_code);
         const cur_unit = watch('unit');
-        if (!cur_unit) setValue('unit', u.unit_code);
+        if (!cur_unit || !isEdit) setValue('unit', u.unit_code);   // an existing item's stock unit stays as it is
       }
     }
   }, [watchUnitId]);
