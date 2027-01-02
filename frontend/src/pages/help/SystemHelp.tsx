@@ -2,8 +2,23 @@ import React, { useState } from 'react';
 import { APP_ROUTES } from '../../routes/config';
 import { useTabStore } from '../../store/tabStore';
 import { matchesSearch } from '../../utils/search';
+import PlantGuide from './PlantGuide';
 
 export default function SystemHelp() {
+  const [tab, setTab] = useState<'guide' | 'screens'>('guide');
+  return (
+    <div className="flex flex-col h-full bg-slate-50">
+      <div className="flex gap-1 border-b border-slate-200 bg-white px-4">
+        {([['guide', 'Work flow & department guide'], ['screens', 'Find a screen']] as const).map(([k, label]) => (
+          <button key={k} onClick={() => setTab(k)} className={`px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px ${tab === k ? 'border-primary text-slate-900' : 'border-transparent text-slate-500'}`}>{label}</button>
+        ))}
+      </div>
+      <div className="flex-1 overflow-auto">{tab === 'guide' ? <PlantGuide /> : <ScreenList />}</div>
+    </div>
+  );
+}
+
+function ScreenList() {
   const [search, setSearch] = useState('');
   const addTab = useTabStore(s => s.addTab);
 

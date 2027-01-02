@@ -870,7 +870,6 @@ export default function PurchaseEntry() {
             qty: Number(b.qty || 0),
             free_qty: Number(b.free_qty || 0),
             pcs: 0,
-            unit: 'PCS',
             price: Number(r.basic_cost || 0),
             disc_val: Number(r.disc_val || 0),
             disc_type: r.disc_type,
@@ -891,7 +890,6 @@ export default function PurchaseEntry() {
           qty: Number(r.qty || 0),
           free_qty: Number(r.free_qty || 0),
           pcs: 0,
-          unit: 'PCS',
           price: Number(r.basic_cost || 0),
           disc_val: Number(r.disc_val || 0),
           disc_type: r.disc_type,
@@ -1165,16 +1163,14 @@ export default function PurchaseEntry() {
           </div>
         </div>
 
-        {poPlant && (
-          <div className="flex items-center gap-2 flex-wrap text-[12px]">
-            <label style={{ width: '90px', textAlign: 'right', color: '#555' }}>Received at<span className="text-red-500 font-bold">*</span>:</label>
+        <div className="flex items-center gap-2 flex-wrap text-[12px]">
+            <label style={{ width: '90px', textAlign: 'right', color: '#555' }}>Received at{poPlant && <span className="text-red-500 font-bold">*</span>}:</label>
             <select value={receivedPlant} onChange={e => setReceivedPlant(e.target.value)} className="border border-slate-300 rounded-sm px-2 h-6 font-medium text-slate-800">
               <option value="">— Select plant —</option>
               {plants.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <span className={receivedPlant && Number(receivedPlant) !== poPlant.id ? 'text-red-600 font-semibold' : 'text-slate-500'}>PO is for delivery to {poPlant.name}</span>
+            {poPlant && <span className={receivedPlant && Number(receivedPlant) !== poPlant.id ? 'text-red-600 font-semibold' : 'text-slate-500'}>PO is for delivery to {poPlant.name}</span>}
           </div>
-        )}
 
         {/* ROW 2: Payment Mode, Invoice No., Invoice Date */}
         <div className="flex items-center gap-4 flex-wrap">

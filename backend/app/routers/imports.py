@@ -148,7 +148,7 @@ async def _grn(db, h, rows, user, job, b):
     if not (h.get("supplier_id") and h.get("invoice_no") and h.get("invoice_date")):
         raise HTTPException(400, "Supplier, supplier invoice number and date are required.")
     rej = [f"{r['item_name']} {r['rejected_qty']}" for r in rows if X._d(r.get("rejected_qty")) > 0]
-    items = [purchase_item_in(product_id=r["product_id"], qty=r["accepted_qty"], free_qty=X._d(r.get("free_qty")), unit=r.get("unit") or r.get("_unit") or "PCS",
+    items = [purchase_item_in(product_id=r["product_id"], qty=r["accepted_qty"], free_qty=X._d(r.get("free_qty")), unit=r.get("unit") or r.get("_unit"),
                               price=r["basic_cost"], disc_val=X._d(r.get("discount_pct")), disc_type="%", gst_percent=X._d(r.get("gst_pct")),
                               mrp=r.get("mrp"), selling_price=r.get("sp"), batch_no=r.get("batch_no"), mfg_date=r.get("mfg_date"),
                               expiry_date=r.get("expiry_date"), po_item_id=r.get("po_item_id")) for r in rows if X._d(r["accepted_qty"]) > 0]

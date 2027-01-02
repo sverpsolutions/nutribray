@@ -304,7 +304,7 @@ class purchase_item_in(BaseModel):
     qty: Decimal = Decimal("1")
     free_qty: Decimal = Decimal("0")
     pcs: Decimal = Decimal("0")
-    unit: str = "PCS"
+    unit: str | None = None          # blank = the item's own unit
     price: Decimal
     disc_val: Decimal = Decimal("0")
     disc_type: str = "₹"

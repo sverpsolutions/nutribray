@@ -1149,6 +1149,8 @@ async def create_purchase(
         prod_ids = [it.product_id for it in body.items if it.product_id]
         prod_rows = (await db.execute(select(product_model).where(product_model.id.in_(prod_ids)))).scalars().all() if prod_ids else []
         prod_map = {p.id: p for p in prod_rows}
+        for it in body.items:
+            it.unit = it.unit or getattr(prod_map.get(it.product_id), "unit", None) or "PCS"
 
         # GRN against PO: lock the PO, check supplier/status, and never receive more than pending qty
         po_h, po_rows, po_recv = None, [], {}
